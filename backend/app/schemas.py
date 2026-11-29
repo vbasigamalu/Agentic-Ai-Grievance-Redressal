@@ -1,0 +1,331 @@
+"""Pydantic schemas for request validation and privacy-safe API responses."""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from typing import Any, Optional
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+def mask_contact(contact: Optional[str], identity_hiding: bool) -> Optional[str]:
+    """Mask personal contact details whenever identity_hiding is active."""
+    if not contact:
+        return None
+    if identity_hiding:
+        return "[REDACTED_IDENTITY_HIDING_POLICY]"
+    if "@" in contact:
+        user, domain = contact.split("@", 1)
+        return f"{user[:2]}***@{domain}"
+    if len(contact) > 4:
+        return f"***{contact[-4:]}"
+    return "***"
+
+
+class DepartmentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    department_id: str
+    department_name: str
+    service_scope: str
+    jurisdiction_type: str
+    jurisdiction_mapping: str
+    contact_email_demo: str
+    contact_channel: str
+    mock_webhook_id: str
+    is_real_contact: bool
+    notes: str
+
+
+class CategoryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    category_id: str
+    category: str
+    subcategory: str
+    responsible_department_id: str
+    responsible_department: str
+    default_assignee: str
+    sla_days: int
+    sensitive: bool
+    identity_hiding: bool
+    default_priority: str
+    auto_resolution_allowed: bool
+    policy_note: str
+
+
+class HistoricalGrievanceOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    grievance_id: str
+    complaint_text: str
+    category_id: str
+    category: str
+    subcategory: str
+    department_id: str
+    broad_location_taluka: str
+    broad_location_locality: str
+    submission_date: date
+    resolution_date: Optional[date] = None
+    status: str
+    resolution_text: str
+    citizen_feedback: str
+    priority: str
+    sla_days: int
+    sensitive: bool
+    identity_hiding: bool
+    resolution_actor: str
+    ai_auto_closed: bool
+    data_origin: str
+
+
+class GrievanceCreate(BaseModel):
+    language: str = Field(default="en", pattern="^(mr|hi|en)$")
+    raw_input: str = Field(min_length=5)
+    normalized_description: str = Field(min_length=5)
+    category_id: str
+    broad_location_taluka: str = Field(min_length=2)
+    broad_location_locality: str = Field(min_length=2)
+    citizen_name: Optional[str] = None
+    citizen_contact: Optional[str] = None
+    urgency: Optional[str] = Field(default=None, pattern="^(LOW|MEDIUM|HIGH|CRITICAL)$")
+    affected_population_estimate: int = Field(default=1, ge=1)
+    actor: str = Field(default="CITIZEN")
+
+
+class GrievanceAssignIn(BaseModel):
+    department_id: str
+    assignee: str = Field(min_length=2)
+    actor: str = Field(default="HUMAN_OFFICER:supervisor")
+    reasoning: str = Field(min_length=3)
+
+
+class GrievanceStatusIn(BaseModel):
+    status: str = Field(
+        pattern="^(Submitted|Pending Human Review|In Progress|Auto-Resolved|Resolved|Closed|Disputed)$"
+    )
+    resolution_text: Optional[str] = None
+    actor: str = Field(default="HUMAN_OFFICER:duty_officer")
+    reasoning: str = Field(min_length=3)
+    confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    policy_rule: Optional[str] = None
+
+
+class GrievanceReopenIn(BaseModel):
+    reason: str = Field(min_length=3)
+    actor: str = Field(default="CITIZEN")
+
+
+class GrievanceOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    reference_number: str
+    language: str
+    raw_input: str
+    normalized_description: str
+    category_id: str
+    department_id: str
+    assignee: str
+    broad_location_taluka: str
+    broad_location_locality: str
+    citizen_name_masked: Optional[str] = None
+    citizen_contact_masked: Optional[str] = None
+    urgency: str
+    affected_population_estimate: int
+    priority_score: float
+    priority_label: str
+    status: str
+    is_sensitive: bool
+    is_identity_hiding: bool
+    ai_summary: Optional[str] = None
+    ai_sentiment: Optional[str] = None
+    ai_confidence: Optional[float] = None
+    policy_rule_applied: Optional[str] = None
+    sla_days: int
+    submission_date: datetime
+    due_date: datetime
+    resolved_at: Optional[datetime] = None
+    resolution_text: Optional[str] = None
+    resolution_actor: str
+    dispute_count: int
+    dispute_reason: Optional[str] = None
+    langfuse_trace_id: Optional[str] = None
+    langfuse_trace_url: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class WorkOrderCreate(BaseModel):
+    reference_number: str
+    actor: str = Field(default="AI_SYSTEM")
+    model_or_agent: str = Field(default="action-router-v1")
+    reasoning: str = Field(default="Department routing & mock work-order dispatch.")
+
+
+class WorkOrderOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    work_order_code: str
+    grievance_id: int
+    department_id: str
+    assignee: str
+    mock_webhook_id: str
+    payload_json: str
+    webhook_status: str
+    created_at: datetime
+
+
+class NotificationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    grievance_id: int
+    channel: str
+    recipient_masked: str
+    subject: str
+    message_body: str
+    is_simulated: bool
+    created_at: datetime
+
+
+class AuditLogOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    grievance_id: Optional[int] = None
+    actor: str
+    model_or_agent: str
+    confidence: Optional[float] = None
+    action: str
+    policy_rule: Optional[str] = None
+    affected_record: str
+    reasoning: str
+    timestamp: datetime
+
+
+class SlaAlertOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    grievance_id: int
+    alert_type: str
+    elapsed_days: float
+    sla_days: int
+    threshold_days: Optional[float] = None
+    explanation: str
+    acknowledged: bool
+    created_at: datetime
+
+
+class HelloTraceIn(BaseModel):
+    message: str = "hello-world"
+
+
+class HelloTraceOut(BaseModel):
+    trace_id: str
+    trace_url: Optional[str] = None
+    mode: str
+    spans: list[dict[str, Any]]
+
+
+class RagSearchIn(BaseModel):
+    query: str = Field(min_length=2)
+    top_k: int = Field(default=5, ge=1, le=20)
+    taluka: Optional[str] = None
+    category_id: Optional[str] = None
+
+
+class RagCaseOut(BaseModel):
+    grievance_id: str
+    similarity_score: float
+    complaint_text: str
+    category_id: str
+    category: str
+    subcategory: str
+    department_id: str
+    broad_location_taluka: str
+    broad_location_locality: str
+    status: str
+    resolution_text: str
+    citizen_feedback: str
+    resolution_actor: str
+    sensitive: bool
+    rationale: str
+
+
+class RagSearchOut(BaseModel):
+    query: str
+    resolved_taluka_hint: Optional[str] = None
+    evidence_only: bool = True
+    evidence_note: str
+    results: list[RagCaseOut]
+
+
+class RagIndexOut(BaseModel):
+    history_indexed: int
+    categories_indexed: int
+
+
+class TranscribeOut(BaseModel):
+    text: str
+    language: str
+    provider_used: str
+    model_used: str
+
+
+class IntakeTurnIn(BaseModel):
+    message: str = Field(min_length=2)
+    language_hint: Optional[str] = Field(default=None, pattern="^(mr|hi|en)$")
+    prior_draft: Optional[dict[str, Any]] = None
+
+
+class IntakeDraftOut(BaseModel):
+    language: str
+    raw_input: str
+    normalized_description: str
+    category_id: str
+    category: str
+    subcategory: str
+    confidence: float
+    broad_location_taluka: Optional[str] = None
+    broad_location_locality: Optional[str] = None
+    urgency: str
+    sentiment: str
+    affected_population_estimate: int
+    ai_summary: str
+    missing_details: list[str]
+    follow_up_question: Optional[str] = None
+    ready_for_confirmation: bool
+    llm_provider_used: str
+    llm_model_used: str
+    llm_fallback_note: Optional[str] = None
+
+
+class AgentProcessIn(BaseModel):
+    raw_input: str = Field(min_length=3)
+    language: str = Field(default="en", pattern="^(mr|hi|en)$")
+    category_id: Optional[str] = None
+    normalized_description: Optional[str] = None
+    confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    broad_location_taluka: Optional[str] = None
+    broad_location_locality: Optional[str] = None
+    citizen_name: Optional[str] = None
+    citizen_contact: Optional[str] = None
+    urgency: str = Field(default="MEDIUM", pattern="^(LOW|MEDIUM|HIGH|CRITICAL)$")
+    affected_population_estimate: int = Field(default=1, ge=1)
+    ai_summary: Optional[str] = None
+    ai_sentiment: Optional[str] = None
+    llm_provider_used: str = "ollama"
+    llm_model_used: str = "qwen2.5:7b"
+    citizen_confirmed: bool = False
+
+
+class AgentProcessOut(BaseModel):
+    grievance: GrievanceOut
+    policy_decision: dict[str, Any]
+    retrieved_evidence: dict[str, Any]
+    work_order_code: str
+    mock_webhook_id: str
+    trace: dict[str, Any]
