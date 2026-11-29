@@ -22,9 +22,12 @@ from app.db.models import (
     WorkOrder,
 )
 from app.services.audit import AI_ACTOR, log_audit_event
+from app.services.duplicates import detect_and_group_duplicates
 from app.services.observability import TraceSpanRecord, tracer
 from app.services.policy_gate import PolicyDecision, evaluate_policy_gate
+from app.services.priority import compute_holistic_priority
 from app.services.rag import RagService
+from app.services.sla_predictor import evaluate_grievance_sla_and_recurrence
 
 
 class GrievanceWorkflowState(TypedDict, total=False):
@@ -63,30 +66,8 @@ class GrievanceWorkflowState(TypedDict, total=False):
     mock_webhook_id: str
     trace: dict[str, Any]
     spans: list[TraceSpanRecord]
-
-
-def compute_holistic_priority(
-    *,
-    severity_label: str,
-    urgency: str,
-    affected_population_estimate: int,
-) -> tuple[float, str]:
-    """Compute explainable priority from severity + urgency + affected population (never raw count)."""
-    weights = {"LOW": 20.0, "MEDIUM": 45.0, "HIGH": 70.0, "CRITICAL": 90.0}
-    sev_score = weights.get(severity_label, 45.0)
-    urg_score = weights.get(urgency, 45.0)
-    # Bounded population boost up to +15 points
-    pop_boost = min(15.0, max(0.0, (affected_population_estimate - 1) * 0.15))
-    total = round(min(100.0, (0.5 * sev_score) + (0.4 * urg_score) + pop_boost), 2)
-    if total >= 80.0:
-        label = "CRITICAL"
-    elif total >= 60.0:
-        label = "HIGH"
-    elif total >= 35.0:
-        label = "MEDIUM"
-    else:
-        label = "LOW"
-    return total, label
+    duplicate_group: dict[str, Any]
+    sla_alerts_created: list[dict[str, Any]]
 
 
 def run_grievance_graph(
@@ -222,11 +203,13 @@ def run_grievance_graph(
 
     def decision_node(state: GrievanceWorkflowState) -> GrievanceWorkflowState:
         pol = state["policy_decision"]
-        prio_score, prio_label = compute_holistic_priority(
+        prio_info = compute_holistic_priority(
             severity_label=pol["default_priority"],
             urgency=state.get("urgency", pol["default_priority"]),
             affected_population_estimate=int(state.get("affected_population_estimate", 1)),
         )
+        prio_score = prio_info["priority_score"]
+        prio_label = prio_info["priority_label"]
 
         # Defense-in-depth invariant: sensitive cases NEVER auto-resolve
         if pol["is_sensitive"] or not pol["auto_resolve_allowed"]:
@@ -429,6 +412,18 @@ def run_grievance_graph(
         )
 
         spans = list(state.get("spans", []))
+
+        dup_result = detect_and_group_duplicates(db, rag, grievance)
+        sla_alerts = evaluate_grievance_sla_and_recurrence(db, grievance)
+        sla_alerts_out = [
+            {
+                "id": a.id,
+                "alert_type": a.alert_type,
+                "explanation": a.explanation,
+            }
+            for a in sla_alerts
+        ]
+
         spans.append(
             TraceSpanRecord(
                 name="action_tool.dispatch_work_order_and_notify",
@@ -443,6 +438,9 @@ def run_grievance_graph(
                     "webhook_status": "DELIVERED_MOCK",
                     "notifications_logged": ["EMAIL_SIM", "WHATSAPP_SIM"],
                     "identity_redacted": redact,
+                    "duplicate_band": dup_result.get("band"),
+                    "incident_code": dup_result.get("incident_code"),
+                    "sla_alerts_count": len(sla_alerts_out),
                 },
             )
         )
@@ -459,6 +457,7 @@ def run_grievance_graph(
                 "status": state["final_status"],
                 "policy_rule_applied": pol["policy_rule_applied"],
                 "work_order_code": wo_code,
+                "incident_code": dup_result.get("incident_code"),
             },
         )
 
@@ -472,6 +471,8 @@ def run_grievance_graph(
             "grievance_id": grievance.id,
             "work_order_code": wo_code,
             "mock_webhook_id": dept.mock_webhook_id,
+            "duplicate_group": dup_result,
+            "sla_alerts_created": sla_alerts_out,
             "trace": trace_info,
             "spans": spans,
         }

@@ -66,6 +66,9 @@ class Settings:
     duplicate_time_window_days: int = int(
         os.getenv("DUPLICATE_TIME_WINDOW_DAYS", "14")
     )
+    sla_scan_interval_seconds: int = int(
+        os.getenv("SLA_SCAN_INTERVAL_SECONDS", "300")
+    )
 
     # Observability
     langfuse_public_key: str = os.getenv("LANGFUSE_PUBLIC_KEY", "")

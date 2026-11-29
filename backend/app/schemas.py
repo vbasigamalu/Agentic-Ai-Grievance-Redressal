@@ -142,6 +142,7 @@ class GrievanceOut(BaseModel):
     ai_sentiment: Optional[str] = None
     ai_confidence: Optional[float] = None
     policy_rule_applied: Optional[str] = None
+    retrieved_evidence_json: Optional[str] = None
     sla_days: int
     submission_date: datetime
     due_date: datetime
@@ -328,4 +329,44 @@ class AgentProcessOut(BaseModel):
     retrieved_evidence: dict[str, Any]
     work_order_code: str
     mock_webhook_id: str
+    duplicate_group: dict[str, Any] = Field(default_factory=dict)
+    sla_alerts_created: list[dict[str, Any]] = Field(default_factory=list)
     trace: dict[str, Any]
+
+
+class DuplicateGroupConfirmIn(BaseModel):
+    confirmation_status: str = Field(pattern="^(Confirmed|Rejected)$")
+    officer_actor: str = Field(default="HUMAN_OFFICER:supervisor")
+    notes: Optional[str] = None
+
+
+class DuplicateGroupMemberOut(BaseModel):
+    reference_number: str
+    status: str
+    similarity_score: float
+    rationale: str
+
+
+class DuplicateGroupOut(BaseModel):
+    incident_code: str
+    category_id: str
+    broad_location_taluka: str
+    broad_location_locality: str
+    summary: str
+    confirmation_status: str
+    confirmed_by: Optional[str] = None
+    created_at: datetime
+    members: list[DuplicateGroupMemberOut]
+
+
+class SlaScanIn(BaseModel):
+    reference_now: Optional[datetime] = None
+
+
+class AlertAckIn(BaseModel):
+    actor: str = Field(default="HUMAN_OFFICER:supervisor")
+
+
+class ConfirmResolutionIn(BaseModel):
+    actor: str = Field(default="CITIZEN")
+    feedback: str = Field(default="Satisfied")

@@ -15,6 +15,8 @@ from app.db.database import get_db
 from app.db.models import (
     AuditLog,
     DepartmentDirectory,
+    DuplicateGroup,
+    DuplicateGroupMember,
     Grievance,
     GrievanceCategoryMaster,
     MockGrievanceHistory,
@@ -26,9 +28,13 @@ from app.db.models import (
 from app.schemas import (
     AgentProcessIn,
     AgentProcessOut,
+    AlertAckIn,
     AuditLogOut,
     CategoryOut,
+    ConfirmResolutionIn,
     DepartmentOut,
+    DuplicateGroupConfirmIn,
+    DuplicateGroupOut,
     GrievanceAssignIn,
     GrievanceCreate,
     GrievanceOut,
@@ -44,6 +50,7 @@ from app.schemas import (
     RagSearchIn,
     RagSearchOut,
     SlaAlertOut,
+    SlaScanIn,
     TranscribeOut,
     WorkOrderCreate,
     WorkOrderOut,
@@ -53,7 +60,12 @@ from app.agents.graph import run_grievance_graph
 from app.agents.intake_agent import run_intake_turn
 from app.services.audit import AI_ACTOR, log_audit_event
 from app.services.observability import tracer
+from app.services.priority import compute_holistic_priority
 from app.services.rag import RagService
+from app.services.sla_predictor import (
+    get_supervisor_bottlenecks,
+    scan_open_grievances_sla,
+)
 from app.services.stt import transcribe_audio_bytes
 
 router = APIRouter(prefix="/api", tags=["grievance-backend"])
@@ -308,6 +320,78 @@ def update_grievance_status(
     return grievance
 
 
+def _execute_reopen(db: Session, grievance: Grievance, *, reason: str, actor: str) -> Grievance:
+    prev_status = grievance.status
+    grievance.status = "Disputed"
+    grievance.dispute_count += 1
+    grievance.dispute_reason = reason
+    grievance.resolved_at = None
+    grievance.resolution_actor = "NOT_RESOLVED"
+
+    cat = db.scalar(
+        select(GrievanceCategoryMaster).where(
+            GrievanceCategoryMaster.category_id == grievance.category_id
+        )
+    )
+    prio = compute_holistic_priority(
+        severity_label=cat.default_priority if cat else grievance.priority_label,
+        urgency=grievance.urgency,
+        affected_population_estimate=grievance.affected_population_estimate,
+        dispute_count=grievance.dispute_count,
+    )
+    grievance.priority_score = prio["priority_score"]
+    grievance.priority_label = prio["priority_label"]
+
+    db.add(
+        SlaAlert(
+            grievance_id=grievance.id,
+            alert_type="DISPUTE_REOPENED",
+            elapsed_days=0.0,
+            sla_days=grievance.sla_days,
+            threshold_days=0.0,
+            explanation=(
+                f"Citizen disputed resolution on {grievance.reference_number} "
+                f"(dispute #{grievance.dispute_count}): {reason}"
+            ),
+            acknowledged=False,
+        )
+    )
+    recipient = (
+        "[PROTECTED_CHANNEL]"
+        if grievance.is_identity_hiding
+        else (grievance.citizen_contact_masked or "demo-citizen@example.invalid")
+    )
+    db.add(
+        NotificationLog(
+            grievance_id=grievance.id,
+            channel="EMAIL_SIM",
+            recipient_masked=recipient,
+            subject=f"[{grievance.reference_number}] Reopened for Human Review",
+            message_body=(
+                f"Simulated Email: Your dispute for {grievance.reference_number} was received "
+                f"and the ticket is reopened (status=Disputed)."
+            ),
+            is_simulated=True,
+        )
+    )
+    log_audit_event(
+        db,
+        grievance_id=grievance.id,
+        actor=actor,
+        model_or_agent="citizen-dispute-loop",
+        action="REOPEN_DISPUTED",
+        affected_record=grievance.reference_number,
+        policy_rule="CITIZEN_DISPUTE_AUTO_REOPEN",
+        reasoning=(
+            f"Reopened from {prev_status} -> Disputed (#{grievance.dispute_count}). "
+            f"Priority updated to {grievance.priority_label} ({grievance.priority_score}). Reason: {reason}"
+        ),
+    )
+    db.commit()
+    db.refresh(grievance)
+    return grievance
+
+
 @router.post("/grievances/{ref_no}/reopen", response_model=GrievanceOut)
 def reopen_grievance(
     ref_no: str,
@@ -315,22 +399,42 @@ def reopen_grievance(
     db: Session = Depends(get_db),
 ) -> Grievance:
     grievance = _get_grievance_or_404(db, ref_no)
+    return _execute_reopen(db, grievance, reason=payload.reason, actor=payload.actor)
+
+
+@router.post("/grievances/{ref_no}/dispute", response_model=GrievanceOut)
+def dispute_grievance_resolution(
+    ref_no: str,
+    payload: GrievanceReopenIn,
+    db: Session = Depends(get_db),
+) -> Grievance:
+    """Citizen disputes a resolution, automatically reopening the grievance for human review."""
+    grievance = _get_grievance_or_404(db, ref_no)
+    return _execute_reopen(db, grievance, reason=payload.reason, actor=payload.actor)
+
+
+@router.post("/grievances/{ref_no}/confirm-resolution", response_model=GrievanceOut)
+def confirm_grievance_resolution(
+    ref_no: str,
+    payload: ConfirmResolutionIn,
+    db: Session = Depends(get_db),
+) -> Grievance:
+    """Citizen confirms satisfaction with a resolved/auto-resolved grievance."""
+    grievance = _get_grievance_or_404(db, ref_no)
     prev_status = grievance.status
-    grievance.status = "Disputed"
-    grievance.dispute_count += 1
-    grievance.dispute_reason = payload.reason
-    grievance.resolved_at = None
-    grievance.resolution_actor = "NOT_RESOLVED"
+    grievance.status = "Closed"
+    if grievance.resolved_at is None:
+        grievance.resolved_at = datetime.now(timezone.utc)
 
     log_audit_event(
         db,
         grievance_id=grievance.id,
         actor=payload.actor,
-        model_or_agent="citizen-dispute-loop",
-        action="REOPEN_DISPUTED",
+        model_or_agent="citizen-portal",
+        action="CITIZEN_CONFIRM_RESOLUTION",
         affected_record=ref_no,
-        policy_rule="CITIZEN_DISPUTE_AUTO_REOPEN",
-        reasoning=f"Reopened from {prev_status} -> Disputed (#{grievance.dispute_count}). Reason: {payload.reason}",
+        policy_rule="CITIZEN_CONFIRMATION_CLOSURE",
+        reasoning=f"Citizen confirmed resolution ({prev_status} -> Closed). Feedback: {payload.feedback}",
     )
     db.commit()
     db.refresh(grievance)
@@ -600,5 +704,142 @@ def process_confirmed_grievance(
         "retrieved_evidence": result["rag_result"],
         "work_order_code": result["work_order_code"],
         "mock_webhook_id": result["mock_webhook_id"],
+        "duplicate_group": result.get("duplicate_group", {}),
+        "sla_alerts_created": result.get("sla_alerts_created", []),
         "trace": result["trace"],
     }
+
+
+@router.get("/duplicate-groups", response_model=list[DuplicateGroupOut])
+def list_duplicate_groups(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    groups = list(
+        db.scalars(select(DuplicateGroup).order_by(desc(DuplicateGroup.created_at))).all()
+    )
+    out: list[dict[str, Any]] = []
+    for grp in groups:
+        member_rows = list(
+            db.scalars(
+                select(DuplicateGroupMember).where(DuplicateGroupMember.group_id == grp.id)
+            ).all()
+        )
+        members_out = []
+        for m in member_rows:
+            g_row = db.scalar(select(Grievance).where(Grievance.id == m.grievance_id))
+            if g_row:
+                members_out.append(
+                    {
+                        "reference_number": g_row.reference_number,
+                        "status": g_row.status,
+                        "similarity_score": m.similarity_score,
+                        "rationale": m.rationale,
+                    }
+                )
+        out.append(
+            {
+                "incident_code": grp.incident_code,
+                "category_id": grp.category_id,
+                "broad_location_taluka": grp.broad_location_taluka,
+                "broad_location_locality": grp.broad_location_locality,
+                "summary": grp.summary,
+                "confirmation_status": grp.confirmation_status,
+                "confirmed_by": grp.confirmed_by,
+                "created_at": grp.created_at,
+                "members": members_out,
+            }
+        )
+    return out
+
+
+@router.patch("/duplicate-groups/{incident_code}/confirm")
+def confirm_duplicate_group(
+    incident_code: str,
+    payload: DuplicateGroupConfirmIn,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    grp = db.scalar(
+        select(DuplicateGroup).where(DuplicateGroup.incident_code == incident_code)
+    )
+    if not grp:
+        raise HTTPException(status_code=404, detail=f"Incident group '{incident_code}' not found")
+
+    grp.confirmation_status = payload.confirmation_status
+    grp.confirmed_by = payload.officer_actor
+    log_audit_event(
+        db,
+        actor=payload.officer_actor,
+        model_or_agent="human-officer-console",
+        action=f"DUPLICATE_GROUP_{payload.confirmation_status.upper()}",
+        affected_record=incident_code,
+        policy_rule="HUMAN_CONFIRM_DUPLICATE_CLUSTER",
+        reasoning=payload.notes or f"Officer marked incident group {incident_code} as {payload.confirmation_status}.",
+    )
+    db.commit()
+    return {
+        "incident_code": grp.incident_code,
+        "confirmation_status": grp.confirmation_status,
+        "confirmed_by": grp.confirmed_by,
+    }
+
+
+@router.post("/alerts/scan")
+def run_sla_and_recurrence_scan(
+    payload: Optional[SlaScanIn] = None,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Scan open grievances against demo SLA days and historical p75/p90 baselines."""
+    ref_now = payload.reference_now if payload else None
+    return scan_open_grievances_sla(db, reference_now=ref_now)
+
+
+@router.patch("/alerts/{alert_id}/acknowledge")
+def acknowledge_alert(
+    alert_id: int,
+    payload: AlertAckIn,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    alert = db.scalar(select(SlaAlert).where(SlaAlert.id == alert_id))
+    if not alert:
+        raise HTTPException(status_code=404, detail=f"Alert {alert_id} not found")
+    alert.acknowledged = True
+    log_audit_event(
+        db,
+        grievance_id=alert.grievance_id,
+        actor=payload.actor,
+        model_or_agent="human-officer-console",
+        action="ACKNOWLEDGE_SLA_ALERT",
+        affected_record=f"ALERT-{alert.id}",
+        reasoning=f"Acknowledged {alert.alert_type} alert.",
+    )
+    db.commit()
+    return {"alert_id": alert.id, "acknowledged": True}
+
+
+@router.get("/analytics/bottlenecks")
+def supervisor_bottlenecks(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Return department & category p75/p90 bottleneck insights for supervisors."""
+    return get_supervisor_bottlenecks(db)
+
+
+@router.get("/webhooks/deliveries")
+def list_webhook_deliveries(
+    grievance_ref: Optional[str] = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """List mock work-order and pre-breach escalation webhook deliveries."""
+    stmt = select(WebhookDelivery).order_by(desc(WebhookDelivery.received_at))
+    if grievance_ref:
+        stmt = stmt.where(WebhookDelivery.grievance_ref == grievance_ref)
+    rows = list(db.scalars(stmt.limit(limit)).all())
+    return [
+        {
+            "id": r.id,
+            "webhook_id": r.webhook_id,
+            "work_order_code": r.work_order_code,
+            "grievance_ref": r.grievance_ref,
+            "payload_json": r.payload_json,
+            "status": r.status,
+            "received_at": r.received_at,
+        }
+        for r in rows
+    ]
