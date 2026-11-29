@@ -1,0 +1,356 @@
+/**
+ * Typed wrappers for every backend API endpoint.
+ * All functions throw on non-2xx responses.
+ */
+
+const BASE = process.env.NEXT_PUBLIC_BACKEND_URL ?? "http://localhost:8000";
+
+async function api<T>(
+  path: string,
+  opts: RequestInit = {}
+): Promise<T> {
+  const res = await fetch(`${BASE}/api${path}`, {
+    headers: { "Content-Type": "application/json", ...opts.headers },
+    ...opts,
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => res.statusText);
+    throw new Error(`API ${path} → ${res.status}: ${text}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+// ── Types (mirrors backend schemas) ──────────────────────────────────
+
+export interface Category {
+  category_id: string;
+  category: string;
+  subcategory: string;
+  responsible_department: string;
+  default_assignee: string;
+  sla_days: number;
+  sensitive: boolean;
+  identity_hiding: boolean;
+  default_priority: string;
+  auto_resolution_allowed: boolean;
+  policy_note: string;
+}
+
+export interface Department {
+  department_id: string;
+  department_name: string;
+  service_scope: string;
+  jurisdiction_type: string;
+  contact_email_demo: string;
+  mock_webhook_id: string;
+  is_real_contact: boolean;
+}
+
+export interface GrievanceOut {
+  id: number;
+  reference_number: string;
+  language: string;
+  raw_input: string;
+  normalized_description: string;
+  category_id: string;
+  department_id: string;
+  assignee: string;
+  broad_location_taluka: string;
+  broad_location_locality: string;
+  citizen_name_masked: string | null;
+  citizen_contact_masked: string | null;
+  urgency: string;
+  affected_population_estimate: number;
+  priority_score: number;
+  priority_label: string;
+  status: string;
+  is_sensitive: boolean;
+  is_identity_hiding: boolean;
+  ai_summary: string | null;
+  ai_sentiment: string | null;
+  ai_confidence: number | null;
+  policy_rule_applied: string | null;
+  retrieved_evidence_json: string | null;
+  sla_days: number;
+  submission_date: string;
+  due_date: string;
+  resolved_at: string | null;
+  resolution_text: string | null;
+  resolution_actor: string;
+  dispute_count: number;
+  dispute_reason: string | null;
+  langfuse_trace_id: string | null;
+  langfuse_trace_url: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface IntakeDraftOut {
+  language: string;
+  raw_input: string;
+  normalized_description: string;
+  category_id: string;
+  category: string;
+  subcategory: string;
+  confidence: number;
+  broad_location_taluka: string | null;
+  broad_location_locality: string | null;
+  urgency: string;
+  sentiment: string;
+  affected_population_estimate: number;
+  ai_summary: string;
+  missing_details: string[];
+  follow_up_question: string | null;
+  ready_for_confirmation: boolean;
+  llm_provider_used: string;
+  llm_model_used: string;
+  llm_fallback_note: string | null;
+}
+
+export interface AgentProcessOut {
+  grievance: GrievanceOut;
+  policy_decision: { action: string; reason: string; confidence: number };
+  retrieved_evidence: { results: RagCase[]; evidence_note: string };
+  work_order_code: string;
+  mock_webhook_id: string;
+  duplicate_group: Record<string, unknown>;
+  sla_alerts_created: Array<Record<string, unknown>>;
+  trace: { trace_id: string; trace_url?: string; mode: string };
+}
+
+export interface RagCase {
+  grievance_id: string;
+  similarity_score: number;
+  complaint_text: string;
+  category: string;
+  subcategory: string;
+  broad_location_taluka: string;
+  broad_location_locality: string;
+  status: string;
+  resolution_text: string;
+  citizen_feedback: string;
+  rationale: string;
+}
+
+export interface SlaAlertOut {
+  id: number;
+  grievance_id: number;
+  alert_type: string;
+  elapsed_days: number;
+  sla_days: number;
+  threshold_days: number | null;
+  explanation: string;
+  acknowledged: boolean;
+  created_at: string;
+}
+
+export interface DuplicateGroupOut {
+  incident_code: string;
+  category_id: string;
+  broad_location_taluka: string;
+  broad_location_locality: string;
+  summary: string;
+  confirmation_status: string;
+  confirmed_by: string | null;
+  created_at: string;
+  members: Array<{
+    reference_number: string;
+    status: string;
+    similarity_score: number;
+    rationale: string;
+  }>;
+}
+
+export interface AuditLogOut {
+  id: number;
+  grievance_id: number | null;
+  actor: string;
+  model_or_agent: string;
+  confidence: number | null;
+  action: string;
+  policy_rule: string | null;
+  affected_record: string;
+  reasoning: string;
+  timestamp: string;
+}
+
+export interface NotificationOut {
+  id: number;
+  grievance_id: number;
+  channel: string;
+  recipient_masked: string;
+  subject: string;
+  message_body: string;
+  is_simulated: boolean;
+  created_at: string;
+}
+
+export interface WebhookDeliveryOut {
+  id: number;
+  webhook_id: string;
+  work_order_code: string;
+  grievance_ref: string;
+  payload_json: string;
+  status: string;
+  delivered_at: string;
+}
+
+export interface BottleneckResponse {
+  note: string;
+  department_bottlenecks: Array<{
+    department_id: string;
+    department_name: string;
+    avg_breach_rate: number;
+    max_p90_days: number;
+    open_live_tickets: number;
+    active_alerts: number;
+  }>;
+  high_risk_categories: Array<{
+    category_id: string;
+    category: string;
+    subcategory: string;
+    department_id: string;
+    configured_sla_days_demo: number;
+    p50_days: number;
+    p75_days: number;
+    p90_days: number;
+    historical_breach_rate: number;
+  }>;
+}
+
+// ── API calls ─────────────────────────────────────────────────────────
+
+export const getCategories = () => api<Category[]>("/categories");
+export const getDepartments = () => api<Department[]>("/departments");
+
+export const getGrievances = (params?: {
+  status?: string;
+  taluka?: string;
+  category_id?: string;
+  limit?: number;
+  offset?: number;
+}) => {
+  const q = new URLSearchParams();
+  if (params?.status) q.set("status", params.status);
+  if (params?.taluka) q.set("taluka", params.taluka);
+  if (params?.category_id) q.set("category_id", params.category_id);
+  if (params?.limit != null) q.set("limit", String(params.limit));
+  if (params?.offset != null) q.set("offset", String(params.offset));
+  const qs = q.toString();
+  return api<GrievanceOut[]>(`/grievances${qs ? `?${qs}` : ""}`);
+};
+
+export const getGrievance = (refNo: string) =>
+  api<GrievanceOut>(`/grievances/${refNo}`);
+
+export const intakeTurn = (body: {
+  message: string;
+  language_hint?: string;
+  prior_draft?: Record<string, unknown>;
+}) => api<IntakeDraftOut>("/intake/turn", { method: "POST", body: JSON.stringify(body) });
+
+export const transcribeAudio = async (blob: Blob, languageHint?: string) => {
+  const form = new FormData();
+  form.append("audio", blob, "recording.webm");
+  if (languageHint) {
+    form.append("language_hint", languageHint);
+  }
+  const res = await fetch(`${BASE}/api/intake/transcribe`, {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => res.statusText);
+    throw new Error(`Transcribe failed (${res.status}): ${text}`);
+  }
+  return res.json() as Promise<{ text: string; language: string }>;
+};
+
+export const agentProcess = (body: {
+  raw_input: string;
+  language: string;
+  category_id?: string;
+  normalized_description?: string;
+  confidence?: number;
+  broad_location_taluka?: string;
+  broad_location_locality?: string;
+  citizen_name?: string;
+  citizen_contact?: string;
+  urgency?: string;
+  affected_population_estimate?: number;
+  ai_summary?: string;
+  ai_sentiment?: string;
+  citizen_confirmed?: boolean;
+}) => api<AgentProcessOut>("/agents/process", { method: "POST", body: JSON.stringify(body) });
+
+export const updateStatus = (
+  refNo: string,
+  body: { status: string; resolution_text?: string; actor: string; reasoning: string }
+) =>
+  api<GrievanceOut>(`/grievances/${refNo}/status`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+
+export const assignGrievance = (
+  refNo: string,
+  body: { department_id: string; assignee: string; actor: string; reasoning: string }
+) =>
+  api<GrievanceOut>(`/grievances/${refNo}/assign`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+
+export const confirmResolution = (refNo: string, feedback = "Satisfied") =>
+  api<GrievanceOut>(`/grievances/${refNo}/confirm-resolution`, {
+    method: "POST",
+    body: JSON.stringify({ actor: "CITIZEN", feedback }),
+  });
+
+export const disputeResolution = (refNo: string, reason: string) =>
+  api<GrievanceOut>(`/grievances/${refNo}/dispute`, {
+    method: "POST",
+    body: JSON.stringify({ actor: "CITIZEN", reason }),
+  });
+
+export const getAlerts = (acknowledged?: boolean) => {
+  const qs = acknowledged !== undefined ? `?acknowledged=${acknowledged}` : "";
+  return api<SlaAlertOut[]>(`/alerts${qs}`);
+};
+export const acknowledgeAlert = (id: number, actor = "HUMAN_OFFICER:supervisor") =>
+  api(`/alerts/${id}/acknowledge`, {
+    method: "PATCH",
+    body: JSON.stringify({ actor }),
+  });
+
+export const scanSla = () =>
+  api<{ scanned_open_grievances: number; alerts_created: number; alert_ids: number[] }>(
+    "/alerts/scan",
+    { method: "POST", body: JSON.stringify({}) }
+  );
+
+export const getDuplicateGroups = () =>
+  api<DuplicateGroupOut[]>("/duplicate-groups");
+
+export const confirmDuplicateGroup = (
+  code: string,
+  status: "Confirmed" | "Rejected",
+  actor = "HUMAN_OFFICER:supervisor",
+  notes?: string
+) =>
+  api(`/duplicate-groups/${code}/confirm`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      confirmation_status: status,
+      officer_actor: actor,
+      notes,
+    }),
+  });
+
+export const getBottlenecks = () =>
+  api<BottleneckResponse>("/analytics/bottlenecks");
+
+export const getAuditLogs = () => api<AuditLogOut[]>("/audit-logs");
+export const getNotifications = () => api<NotificationOut[]>("/notifications");
+export const getWebhookDeliveries = () =>
+  api<WebhookDeliveryOut[]>("/webhooks/deliveries");

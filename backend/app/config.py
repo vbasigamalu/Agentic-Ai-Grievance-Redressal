@@ -77,6 +77,7 @@ class Settings:
     langfuse_enabled: bool = os.getenv("LANGFUSE_ENABLED", "true").lower() == "true"
 
     mock_backend_url: str = os.getenv("MOCK_BACKEND_URL", "http://127.0.0.1:8000")
+    external_webhook_url: str = os.getenv("EXTERNAL_WEBHOOK_URL", "")
 
 
 settings = Settings()

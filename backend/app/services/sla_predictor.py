@@ -21,6 +21,7 @@ from app.db.models import (
     WebhookDelivery,
 )
 from app.services.audit import AI_ACTOR, log_audit_event
+from app.services.webhook_dispatcher import dispatch_external_webhook
 
 OPEN_STATUSES = {"Submitted", "Pending Human Review", "In Progress", "Disputed"}
 
@@ -176,6 +177,16 @@ def _create_alert_if_new(
         policy_rule=f"DEMO_SLA_{grievance.sla_days}D_PREDICTIVE_ESCALATION",
         affected_record=f"{grievance.reference_number}/{esc_code}",
         reasoning=f"{explanation} Dispatched mock escalation webhook {escalation_webhook_id} and simulated supervisor alerts.",
+    )
+    dispatch_external_webhook(
+        to=supervisor_email,
+        subject=f"[ESCALATION:{alert_type}] {grievance.reference_number} ({esc_code})",
+        body=f"Supervisor Escalation Alert: {explanation}",
+        reference_number=grievance.reference_number,
+        is_identity_hiding=bool(grievance.is_identity_hiding),
+        is_simulated=True,
+        event_type=f"SLA_ESCALATION_{alert_type}",
+        extra=esc_payload,
     )
     return alert
 

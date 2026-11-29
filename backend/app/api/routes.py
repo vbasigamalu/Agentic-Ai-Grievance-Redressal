@@ -218,8 +218,11 @@ def create_grievance(
 def list_grievances(
     status: Optional[str] = None,
     department_id: Optional[str] = None,
+    taluka: Optional[str] = None,
+    category_id: Optional[str] = None,
     sensitive: Optional[bool] = None,
     limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ) -> list[Grievance]:
     stmt = select(Grievance)
@@ -227,9 +230,13 @@ def list_grievances(
         stmt = stmt.where(Grievance.status == status)
     if department_id:
         stmt = stmt.where(Grievance.department_id == department_id)
+    if taluka:
+        stmt = stmt.where(Grievance.broad_location_taluka == taluka)
+    if category_id:
+        stmt = stmt.where(Grievance.category_id == category_id)
     if sensitive is not None:
         stmt = stmt.where(Grievance.is_sensitive == sensitive)
-    stmt = stmt.order_by(desc(Grievance.created_at)).limit(limit)
+    stmt = stmt.order_by(desc(Grievance.created_at)).offset(offset).limit(limit)
     return list(db.scalars(stmt).all())
 
 

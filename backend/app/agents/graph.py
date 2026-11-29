@@ -28,6 +28,7 @@ from app.services.policy_gate import PolicyDecision, evaluate_policy_gate
 from app.services.priority import compute_holistic_priority
 from app.services.rag import RagService
 from app.services.sla_predictor import evaluate_grievance_sla_and_recurrence
+from app.services.webhook_dispatcher import dispatch_external_webhook
 
 
 class GrievanceWorkflowState(TypedDict, total=False):
@@ -378,6 +379,22 @@ def run_grievance_graph(
                     is_simulated=True,
                 ),
             ]
+        )
+
+        # Optional outbound webhook (e.g. Next.js /api/notify or n8n/Zapier)
+        raw_contact = "" if redact else (state.get("citizen_contact") or "")
+        dispatch_external_webhook(
+            to=raw_contact or recipient,
+            subject=f"[{ref_no}] Status: {state['final_status']} ({wo_code})",
+            body=(
+                f"Ticket {ref_no} ({state['final_status']}) assigned to "
+                f"{dept.department_name}. Demo SLA: {pol['sla_days']} day(s)."
+            ),
+            reference_number=ref_no,
+            is_identity_hiding=redact,
+            is_simulated=not bool(raw_contact),
+            event_type="GRIEVANCE_CREATED",
+            extra=outbound_payload,
         )
 
         # Mandatory AI_SYSTEM audit entries

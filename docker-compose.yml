@@ -13,11 +13,30 @@ services:
       DATABASE_URL: sqlite:////app/storage/grievance_system.db
       CHROMA_PERSIST_DIR: /app/storage/chroma_db
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
+      EXTERNAL_WEBHOOK_URL: ${EXTERNAL_WEBHOOK_URL:-http://frontend:3000/api/notify}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./data:/app/data:ro
       - hackfusion_storage:/app/storage
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        NEXT_PUBLIC_BACKEND_URL: ${NEXT_PUBLIC_BACKEND_URL:-http://localhost:8000}
+    container_name: hackfusion-frontend
+    ports:
+      - "3000:3000"
+    env_file:
+      - path: frontend/.env.local
+        required: false
+    environment:
+      NEXT_PUBLIC_BACKEND_URL: ${NEXT_PUBLIC_BACKEND_URL:-http://localhost:8000}
+    depends_on:
+      - backend
     restart: unless-stopped
 
   # Optional: run `docker compose --profile local-ollama up --build` on machines without host Ollama
