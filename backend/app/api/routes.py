@@ -67,6 +67,7 @@ from app.services.sla_predictor import (
     scan_open_grievances_sla,
 )
 from app.services.stt import transcribe_audio_bytes
+from app.services.webhook_dispatcher import notify_citizen_status_update
 
 router = APIRouter(prefix="/api", tags=["grievance-backend"])
 
@@ -167,6 +168,7 @@ def create_grievance(
         else payload.citizen_name
     )
     masked_contact = mask_contact(payload.citizen_contact, category.identity_hiding)
+    delivery_contact = None if category.identity_hiding else (payload.citizen_contact or None)
 
     grievance = Grievance(
         reference_number=ref_no,
@@ -182,6 +184,7 @@ def create_grievance(
         ),
         citizen_name_masked=masked_name,
         citizen_contact_masked=masked_contact,
+        citizen_contact_delivery=delivery_contact,
         urgency=urgency,
         affected_population_estimate=payload.affected_population_estimate,
         priority_score=50.0,
@@ -208,6 +211,18 @@ def create_grievance(
             f"Created grievance {ref_no} under {category.category} / {category.subcategory}. "
             f"Assigned SLA={category.sla_days}d (demo), initial_status={initial_status}."
         ),
+    )
+    notify_citizen_status_update(
+        db,
+        grievance,
+        subject=f"[{ref_no}] Complaint Registered ({initial_status})",
+        body=(
+            f"Your complaint {ref_no} has been registered.\n"
+            f"Status: {initial_status}\n"
+            f"Department: {category.responsible_department}\n"
+            f"SLA: {category.sla_days} day(s)."
+        ),
+        event_type="GRIEVANCE_CREATED",
     )
     db.commit()
     db.refresh(grievance)
@@ -279,6 +294,19 @@ def assign_grievance(
             f"{dept.department_id} ({payload.assignee}). Reason: {payload.reasoning}"
         ),
     )
+    notify_citizen_status_update(
+        db,
+        grievance,
+        subject=f"[{ref_no}] Assigned to {dept.department_name}",
+        body=(
+            f"Update for complaint {ref_no}:\n"
+            f"Status: {grievance.status}\n"
+            f"Assigned Department: {dept.department_name}\n"
+            f"Assignee: {payload.assignee}\n"
+            f"Note: {payload.reasoning}"
+        ),
+        event_type="GRIEVANCE_ASSIGNED",
+    )
     db.commit()
     db.refresh(grievance)
     return grievance
@@ -322,6 +350,26 @@ def update_grievance_status(
         affected_record=ref_no,
         reasoning=f"Status changed {prev_status} -> {payload.status}. {payload.reasoning}",
     )
+    resolution_note = (
+        f"\nResolution Notes: {grievance.resolution_text}"
+        if grievance.resolution_text
+        else ""
+    )
+    notify_citizen_status_update(
+        db,
+        grievance,
+        subject=f"[{ref_no}] Status Updated: {payload.status}",
+        body=(
+            f"Your complaint {ref_no} has a new status update.\n"
+            f"Previous Status: {prev_status}\n"
+            f"Current Status: {payload.status}\n"
+            f"Updated By: {payload.actor}\n"
+            f"Details: {payload.reasoning}"
+            f"{resolution_note}"
+        ),
+        event_type="STATUS_UPDATED",
+        extra={"previous_status": prev_status, "new_status": payload.status},
+    )
     db.commit()
     db.refresh(grievance)
     return grievance
@@ -363,23 +411,15 @@ def _execute_reopen(db: Session, grievance: Grievance, *, reason: str, actor: st
             acknowledged=False,
         )
     )
-    recipient = (
-        "[PROTECTED_CHANNEL]"
-        if grievance.is_identity_hiding
-        else (grievance.citizen_contact_masked or "demo-citizen@example.invalid")
-    )
-    db.add(
-        NotificationLog(
-            grievance_id=grievance.id,
-            channel="EMAIL_SIM",
-            recipient_masked=recipient,
-            subject=f"[{grievance.reference_number}] Reopened for Human Review",
-            message_body=(
-                f"Simulated Email: Your dispute for {grievance.reference_number} was received "
-                f"and the ticket is reopened (status=Disputed)."
-            ),
-            is_simulated=True,
-        )
+    notify_citizen_status_update(
+        db,
+        grievance,
+        subject=f"[{grievance.reference_number}] Reopened for Human Review",
+        body=(
+            f"Your dispute for {grievance.reference_number} was received and the ticket "
+            f"has been reopened (status=Disputed). Reason: {reason}"
+        ),
+        event_type="GRIEVANCE_DISPUTED",
     )
     log_audit_event(
         db,
@@ -442,6 +482,17 @@ def confirm_grievance_resolution(
         affected_record=ref_no,
         policy_rule="CITIZEN_CONFIRMATION_CLOSURE",
         reasoning=f"Citizen confirmed resolution ({prev_status} -> Closed). Feedback: {payload.feedback}",
+    )
+    notify_citizen_status_update(
+        db,
+        grievance,
+        subject=f"[{ref_no}] Complaint Closed (Resolution Confirmed)",
+        body=(
+            f"Thank you for confirming resolution of complaint {ref_no}.\n"
+            f"Status: Closed\n"
+            f"Feedback recorded: {payload.feedback}"
+        ),
+        event_type="GRIEVANCE_CLOSED",
     )
     db.commit()
     db.refresh(grievance)

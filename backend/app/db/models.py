@@ -152,6 +152,8 @@ class Grievance(Base):
     broad_location_locality: Mapped[str] = mapped_column(String(128), nullable=False)
     citizen_name_masked: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     citizen_contact_masked: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    # Internal-only notification target (never exposed in API schemas; always None for identity_hiding)
+    citizen_contact_delivery: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
 
     urgency: Mapped[str] = mapped_column(String(16), nullable=False, default="MEDIUM")
     affected_population_estimate: Mapped[int] = mapped_column(Integer, nullable=False, default=1)

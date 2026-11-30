@@ -279,6 +279,7 @@ def run_grievance_graph(
         redact = bool(pol["redact_identity"])
         masked_name = "[REDACTED_IDENTITY_HIDING_POLICY]" if redact else state.get("citizen_name")
         masked_contact = mask_contact(state.get("citizen_contact"), redact)
+        delivery_contact = None if redact else (state.get("citizen_contact") or None)
         safe_locality = "[BROAD_AREA_ONLY]" if redact else state["broad_location_locality"]
 
         evidence_cases = state["rag_result"]["results"]
@@ -294,6 +295,7 @@ def run_grievance_graph(
             broad_location_locality=safe_locality,
             citizen_name_masked=masked_name,
             citizen_contact_masked=masked_contact,
+            citizen_contact_delivery=delivery_contact,
             urgency=state["urgency"],
             affected_population_estimate=int(state.get("affected_population_estimate", 1)),
             priority_score=float(state["priority_score"]),

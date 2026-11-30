@@ -139,3 +139,63 @@ def test_outbound_webhook_dispatcher_redacts_identity_hiding():
         assert sent_json["to"] == "[REDACTED_IDENTITY_HIDING_POLICY]"
         assert sent_json["is_simulated"] is True
         assert sent_json["is_identity_hiding"] is True
+
+
+def test_status_update_dispatches_email_webhook_and_preserves_masking(phase6_client: TestClient):
+    with patch("app.services.webhook_dispatcher.settings") as mock_settings, patch(
+        "app.services.webhook_dispatcher.httpx.post"
+    ) as mock_post:
+        mock_settings.external_webhook_url = "http://localhost:3000/api/notify"
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_post.return_value = mock_resp
+
+        # 1. Create a routine ticket with a real email
+        create_resp = phase6_client.post(
+            "/api/agents/process",
+            json={
+                "raw_input": "Broken streetlight in Mukhed main road.",
+                "language": "en",
+                "category_id": "C009",
+                "normalized_description": "Broken streetlight in Mukhed main road.",
+                "confidence": 0.90,
+                "broad_location_taluka": "Mukhed",
+                "broad_location_locality": "Main Road",
+                "citizen_name": "Anita Kulkarni",
+                "citizen_contact": "anita.kulkarni@example.com",
+                "urgency": "MEDIUM",
+                "affected_population_estimate": 10,
+                "citizen_confirmed": True,
+            },
+        )
+        assert create_resp.status_code == 201, create_resp.text
+        ref_no = create_resp.json()["grievance"]["reference_number"]
+        assert "citizen_contact_delivery" not in create_resp.json()["grievance"]
+        assert mock_post.call_count >= 1
+
+        mock_post.reset_mock()
+
+        # 2. Officer updates status -> citizen receives status update webhook to unmasked email
+        upd_resp = phase6_client.patch(
+            f"/api/grievances/{ref_no}/status",
+            json={
+                "status": "In Progress",
+                "resolution_text": "Line crew dispatched.",
+                "actor": "HUMAN_OFFICER:supervisor",
+                "reasoning": "Technician assigned to replace bulb.",
+            },
+        )
+        assert upd_resp.status_code == 200, upd_resp.text
+        upd_data = upd_resp.json()
+        assert upd_data["status"] == "In Progress"
+        assert "citizen_contact_delivery" not in upd_data
+        assert upd_data["citizen_contact_masked"] == "an***@example.com"
+
+        mock_post.assert_called_once()
+        sent = mock_post.call_args.kwargs["json"]
+        assert sent["to"] == "anita.kulkarni@example.com"
+        assert sent["event_type"] == "STATUS_UPDATED"
+        assert sent["is_simulated"] is False
+        assert "In Progress" in sent["subject"]
+        assert "Line crew dispatched." in sent["body"]
+

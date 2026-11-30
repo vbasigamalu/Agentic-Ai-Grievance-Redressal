@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
@@ -34,10 +34,18 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, futu
 
 
 def init_db() -> None:
-    """Create all tables defined on Base metadata."""
+    """Create all tables defined on Base metadata and apply lightweight column migrations."""
     from app.db import models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
+    inspector = inspect(engine)
+    if "grievances" in inspector.get_table_names():
+        cols = {c["name"] for c in inspector.get_columns("grievances")}
+        if "citizen_contact_delivery" not in cols:
+            with engine.begin() as conn:
+                conn.execute(
+                    text("ALTER TABLE grievances ADD COLUMN citizen_contact_delivery VARCHAR(256)")
+                )
 
 
 def get_db() -> Generator[Session, None, None]:

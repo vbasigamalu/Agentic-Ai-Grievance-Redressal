@@ -672,10 +672,16 @@ export default function CitizenPage() {
         try {
           const result = await transcribeAudio(blob, lang);
           if (result.text) {
-            setInput(result.text);
+            setInput((prev) => (prev ? `${prev} ${result.text}` : result.text));
+          } else {
+            setError("No speech detected in recording. Please speak clearly and try again.");
           }
-        } catch {
-          setError("Voice transcription failed. Please type instead.");
+        } catch (err) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Voice transcription failed. Please type instead."
+          );
         }
         stream.getTracks().forEach((t) => t.stop());
       };
