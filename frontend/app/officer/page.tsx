@@ -380,6 +380,10 @@ export default function OfficerPage() {
         {/* ── TAB 1: GRIEVANCE QUEUE ── */}
         {tab === "queue" && (
           <div className="space-y-4">
+            <AlertBanner
+              type="info"
+              message="Responsible AI Advisory: AI summaries, sentiment, confidence, and priority scores are AI-Generated signals (not verified facts). Confirm against raw citizen text before final officer decisions."
+            />
             <Card>
               <div className="flex flex-wrap items-center gap-3">
                 <select
@@ -646,7 +650,7 @@ export default function OfficerPage() {
           <div className="space-y-4">
             <SectionHeader
               title="Proactive SLA & Recurrence Alerts"
-              subtitle="Pre-breach escalations and chronic recurrence warnings generated against historical p75/p90 baselines."
+              subtitle="AI-Generated advisory risk signals against synthetic historical p75/p90 baselines (not verified breach determinations)."
               action={
                 <button
                   onClick={handleScanSla}
@@ -932,19 +936,53 @@ export default function OfficerPage() {
               />
             )}
 
-            <div className="grid grid-cols-2 gap-3 text-sm">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
               <div>
-                <span className="text-slate-500 text-xs">Raw / Normalized</span>
+                <span className="text-slate-500 text-xs">
+                  Citizen Raw / Normalized Complaint
+                </span>
                 <p className="text-slate-800 bg-slate-50 p-2 rounded border mt-0.5">
                   {selected.normalized_description}
                 </p>
+                {selected.raw_input &&
+                  selected.raw_input !== selected.normalized_description && (
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Original ({selected.language}): {selected.raw_input}
+                    </p>
+                  )}
               </div>
               <div>
-                <span className="text-slate-500 text-xs">AI Summary</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-500 text-xs">AI Summary</span>
+                  <Badge color="yellow">AI-Generated • Unverified</Badge>
+                </div>
                 <p className="text-slate-800 bg-blue-50 p-2 rounded border border-blue-100 mt-0.5">
                   {selected.ai_summary || "—"}
                 </p>
               </div>
+            </div>
+
+            {/* Explainability & Policy Gate Breakdown */}
+            <div className="bg-slate-50 border rounded-lg p-3 text-xs space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-slate-700">
+                  Policy Rule Applied:
+                </span>
+                <span className="font-mono text-slate-800">
+                  {selected.policy_rule_applied || "—"}
+                </span>
+                {selected.ai_confidence != null && (
+                  <Badge color={selected.ai_confidence >= 0.75 ? "green" : "yellow"}>
+                    AI Confidence: {(selected.ai_confidence * 100).toFixed(0)}%
+                  </Badge>
+                )}
+              </div>
+              <p className="text-slate-600">
+                <span className="font-semibold">Holistic Priority (Advisory):</span>{" "}
+                {selected.priority_label} ({selected.priority_score}) — weighted by
+                category severity, urgency, affected population ({selected.affected_population_estimate}),
+                and disputes ({selected.dispute_count}); raw duplicate count excluded.
+              </p>
             </div>
 
             {/* RAG Evidence */}

@@ -144,6 +144,7 @@ def run_intake_turn(
         f"Category Master:\n{cat_catalog_lines}\n"
         "Rules:\n"
         "- Never invent category_id outside C001..C030.\n"
+        "- Never reject or dismiss a grievance, determine legal liability/fault, or fabricate facts not stated by the citizen.\n"
         "- If taluka is not stated in the complaint or prior draft, set broad_location_taluka=null and include 'broad_location_taluka' in missing_details.\n"
         "- Reply with JSON only."
     )

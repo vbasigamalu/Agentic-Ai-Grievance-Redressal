@@ -168,5 +168,9 @@ def test_langfuse_hello_world_endpoint(client: TestClient):
     res = client.post("/api/observability/hello", json={"message": "phase-2-check"})
     assert res.status_code == 200
     body = res.json()
-    assert body["trace_id"].startswith("hf-hello-")
+    if body["mode"] == "local_dry_run":
+        assert body["trace_id"].startswith("hf-hello-")
+    else:
+        assert body["mode"] == "langfuse_live"
+        assert len(body["trace_id"]) >= 8
     assert len(body["spans"]) == 2

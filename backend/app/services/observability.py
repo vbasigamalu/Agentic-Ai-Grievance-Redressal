@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 try:
     from langfuse import Langfuse, propagate_attributes
@@ -80,45 +83,51 @@ class ObservabilityTracer:
         }
 
         if self._client is not None:
-            with self._client.start_as_current_observation(
-                name=f"grievance-redressal:{reference_number}",
-                as_type="chain",
-                input={"reference_number": reference_number, "language": language},
-                metadata=safe_metadata,
-            ) as root_span:
-                self._client.set_current_trace_as_public()
-                tags = ["hackfusion", f"lang:{language}", f"cat:{category_id}"]
-                if is_sensitive:
-                    tags.append("sensitive")
+            try:
+                with self._client.start_as_current_observation(
+                    name=f"grievance-redressal:{reference_number}",
+                    as_type="chain",
+                    input={"reference_number": reference_number, "language": language},
+                    metadata=safe_metadata,
+                ) as root_span:
+                    self._client.set_current_trace_as_public()
+                    tags = ["hackfusion", f"lang:{language}", f"cat:{category_id}"]
+                    if is_sensitive:
+                        tags.append("sensitive")
 
-                if propagate_attributes is not None:
-                    with propagate_attributes(tags=tags):
+                    if propagate_attributes is not None:
+                        with propagate_attributes(tags=tags):
+                            for s in spans:
+                                with self._client.start_as_current_observation(
+                                    name=s.name,
+                                    as_type=s.as_type,
+                                    input=s.input_summary,
+                                    output=s.output_summary,
+                                ) as child_span:
+                                    child_span.set_trace_as_public()
+                    else:
                         for s in spans:
                             with self._client.start_as_current_observation(
                                 name=s.name,
                                 as_type=s.as_type,
                                 input=s.input_summary,
                                 output=s.output_summary,
-                            ):
-                                pass
-                else:
-                    for s in spans:
-                        with self._client.start_as_current_observation(
-                            name=s.name,
-                            as_type=s.as_type,
-                            input=s.input_summary,
-                            output=s.output_summary,
-                        ):
-                            pass
+                            ) as child_span:
+                                child_span.set_trace_as_public()
 
-                root_span.update(output=final_output)
-                live_trace_id = self._client.get_current_trace_id()
-                if live_trace_id:
-                    trace_id = live_trace_id
-                trace_url = self._client.get_trace_url(trace_id=trace_id)
+                    root_span.update(output=final_output)
+                    live_trace_id = self._client.get_current_trace_id()
+                    if live_trace_id:
+                        trace_id = live_trace_id
+                    trace_url = self._client.get_trace_url(trace_id=trace_id)
 
-            self._client.flush()
-            mode = "langfuse_live"
+                self._client.flush()
+                mode = "langfuse_live"
+            except Exception as exc:
+                logger.warning("Langfuse trace upload failed; falling back to local dry run: %s", exc)
+                trace_id = f"hf-{reference_number.lower()}-{uuid.uuid4().hex[:8]}"
+                trace_url = None
+                mode = "local_dry_run"
 
         return {
             "trace_id": trace_id,
