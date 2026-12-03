@@ -243,7 +243,7 @@ export default function OfficerPage() {
     try {
       const res = await scanSla();
       setBanner(
-        `SLA Scan complete: ${res.scanned_open_grievances} open checked, ${res.alerts_created} new alert(s).`
+        `SLA Scan complete: ${res.scanned_open_count} open checked, ${res.new_alerts_created} new alert(s).`
       );
       await loadAll();
     } catch (e) {
@@ -293,10 +293,10 @@ export default function OfficerPage() {
             <span className="text-xl">⚖️</span>
             <div>
               <h1 className="font-bold text-base">
-                HackFusion – Officer & Supervisor Workbench
+                Officer & Supervisor Workbench
               </h1>
               <p className="text-xs text-slate-400">
-                Nanded District Grievance Governance • Human-in-the-Loop Controls
+                Civic Grievance Governance • Human-in-the-Loop Controls
               </p>
             </div>
           </div>

@@ -20,7 +20,7 @@ HINDI_MARKERS = ("है", "नहीं", "मेरा", "यहाँ", "स�
 
 class _LLMIntakeSchema(BaseModel):
     language: Literal["mr", "hi", "en"] = "en"
-    category_id: str = "C028"
+    category_id: str = ""
     confidence: float = Field(default=0.7, ge=0.0, le=1.0)
     normalized_description: str
     broad_location_taluka: Optional[str] = None
@@ -118,6 +118,12 @@ def run_intake_turn(
         f"- {c.category_id}: {c.category} / {c.subcategory} (priority={c.default_priority}, sensitive={c.sensitive})"
         for c in categories
     )
+    allowed_cat_ids = ", ".join(c.category_id for c in categories)
+    default_cat_id = (
+        semantic_candidates[0]["category_id"]
+        if semantic_candidates
+        else (categories[-1].category_id if categories else "UNSPECIFIED")
+    )
     candidate_hint_lines = "\n".join(
         f"- {s['category_id']} ({s['category']} / {s['subcategory']}, sim={s['similarity_score']})"
         for s in semantic_candidates
@@ -128,7 +134,7 @@ def run_intake_turn(
         "Convert the citizen's messy or colloquial complaint into strict JSON matching the schema:\n"
         "{\n"
         '  "language": "mr" | "hi" | "en",\n'
-        '  "category_id": "one of C001..C030",\n'
+        f'  "category_id": "exact category_id from Category Master ({allowed_cat_ids})",\n'
         '  "confidence": 0.0 to 1.0,\n'
         '  "normalized_description": "concise factual English summary of complaint",\n'
         '  "broad_location_taluka": "matched taluka from allowed list or null if missing",\n'
@@ -143,7 +149,7 @@ def run_intake_turn(
         f"Allowed talukas: {', '.join(known_talukas)}\n"
         f"Category Master:\n{cat_catalog_lines}\n"
         "Rules:\n"
-        "- Never invent category_id outside C001..C030.\n"
+        "- Never invent a category_id outside the Category Master list above.\n"
         "- Never reject or dismiss a grievance, determine legal liability/fault, or fabricate facts not stated by the citizen.\n"
         "- If taluka is not stated in the complaint or prior draft, set broad_location_taluka=null and include 'broad_location_taluka' in missing_details.\n"
         "- Reply with JSON only."
@@ -208,7 +214,7 @@ def run_intake_turn(
 
     # Deterministic semantic offline fallback when neither Ollama nor Groq is available
     top_cat = semantic_candidates[0] if semantic_candidates else None
-    cat_id = top_cat["category_id"] if top_cat else "C028"
+    cat_id = top_cat["category_id"] if top_cat else default_cat_id
     cat = cat_by_id[cat_id]
     sim = float(top_cat["similarity_score"]) if top_cat else 0.45
     # Map cosine similarity into calibrated confidence [0.45..0.90]

@@ -96,7 +96,7 @@ def run_grievance_graph(
                 "category_id": state.get("category_id") or draft["category_id"],
                 "normalized_description": state.get("normalized_description") or draft["normalized_description"],
                 "confidence": float(state["confidence"]) if state.get("confidence") is not None else draft["confidence"],
-                "broad_location_taluka": state.get("broad_location_taluka") or (draft["broad_location_taluka"] or "Nanded"),
+                "broad_location_taluka": state.get("broad_location_taluka") or (draft["broad_location_taluka"] or "Unspecified"),
                 "broad_location_locality": state.get("broad_location_locality") or (draft["broad_location_locality"] or "Unspecified"),
                 "urgency": state.get("urgency") or draft["urgency"],
                 "ai_summary": state.get("ai_summary") or draft["ai_summary"],

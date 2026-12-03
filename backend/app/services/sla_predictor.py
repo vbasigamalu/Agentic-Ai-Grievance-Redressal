@@ -178,16 +178,17 @@ def _create_alert_if_new(
         affected_record=f"{grievance.reference_number}/{esc_code}",
         reasoning=f"{explanation} Dispatched mock escalation webhook {escalation_webhook_id} and simulated supervisor alerts.",
     )
-    dispatch_external_webhook(
-        to=supervisor_email,
-        subject=f"[ESCALATION:{alert_type}] {grievance.reference_number} ({esc_code})",
-        body=f"Supervisor Escalation Alert: {explanation}",
-        reference_number=grievance.reference_number,
-        is_identity_hiding=bool(grievance.is_identity_hiding),
-        is_simulated=True,
-        event_type=f"SLA_ESCALATION_{alert_type}",
-        extra=esc_payload,
-    )
+    if dept and dept.is_real_contact:
+        dispatch_external_webhook(
+            to=supervisor_email,
+            subject=f"[ESCALATION:{alert_type}] {grievance.reference_number} ({esc_code})",
+            body=f"Supervisor Escalation Alert: {explanation}",
+            reference_number=grievance.reference_number,
+            is_identity_hiding=bool(grievance.is_identity_hiding),
+            is_simulated=False,
+            event_type=f"SLA_ESCALATION_{alert_type}",
+            extra=esc_payload,
+        )
     return alert
 
 
@@ -262,7 +263,7 @@ def evaluate_grievance_sla_and_recurrence(
             if alert:
                 created.append(alert)
 
-    # Chronic recurrence check: count historical unresolved + repeated records in same category & taluka
+    # Chronic recurrence check: combine historical cases + live grievances in same category & taluka
     hist_same_area = db.query(MockGrievanceHistory).filter(
         MockGrievanceHistory.category_id == grievance.category_id,
         MockGrievanceHistory.broad_location_taluka == grievance.broad_location_taluka,
@@ -272,18 +273,39 @@ def evaluate_grievance_sla_and_recurrence(
         MockGrievanceHistory.broad_location_taluka == grievance.broad_location_taluka,
         MockGrievanceHistory.resolution_actor == "NOT_RESOLVED",
     ).count()
+    live_same_area = db.query(Grievance).filter(
+        Grievance.category_id == grievance.category_id,
+        Grievance.broad_location_taluka == grievance.broad_location_taluka,
+    ).count()
+    live_open_or_disputed = db.query(Grievance).filter(
+        Grievance.category_id == grievance.category_id,
+        Grievance.broad_location_taluka == grievance.broad_location_taluka,
+        Grievance.status.in_(OPEN_STATUSES),
+    ).count()
 
-    if grievance.category_id == "C029" or hist_unresolved >= 2 or hist_same_area >= 4:
+    cat_label = f"{base.get('category', '')} {base.get('subcategory', '')}".lower()
+    is_recurring_category = any(
+        kw in cat_label for kw in ("repeated", "recurring", "unresolved")
+    )
+    total_same_area = hist_same_area + live_same_area
+
+    if (
+        is_recurring_category
+        or hist_unresolved >= 2
+        or live_open_or_disputed >= 3
+        or total_same_area >= 4
+    ):
         alert = _create_alert_if_new(
             db,
             grievance=grievance,
             alert_type="CHRONIC_RECURRENCE",
             elapsed_days=elapsed_days,
-            threshold_days=float(hist_same_area),
+            threshold_days=float(total_same_area),
             explanation=(
                 f"[AI-Generated Recurrence Insight] Chronic pattern detected for {grievance.category_id} "
-                f"in {grievance.broad_location_taluka}: {hist_same_area} historical cases "
-                f"({hist_unresolved} unresolved) in mock history. Recommend supervisor root-cause review."
+                f"in {grievance.broad_location_taluka}: {hist_same_area} historical ({hist_unresolved} unresolved) "
+                f"+ {live_same_area} live ({live_open_or_disputed} open/disputed) cases. "
+                "Recommend supervisor root-cause review."
             ),
         )
         if alert:

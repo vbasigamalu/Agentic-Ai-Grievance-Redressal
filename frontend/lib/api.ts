@@ -324,7 +324,7 @@ export const acknowledgeAlert = (id: number, actor = "HUMAN_OFFICER:supervisor")
   });
 
 export const scanSla = () =>
-  api<{ scanned_open_grievances: number; alerts_created: number; alert_ids: number[] }>(
+  api<{ scanned_open_count: number; new_alerts_created: number; alert_ids: number[] }>(
     "/alerts/scan",
     { method: "POST", body: JSON.stringify({}) }
   );

@@ -1,1 +1,1 @@
-"""HackFusion Agentic Grievance Redressal System backend package."""
+"""Agentic AI Grievance Redressal System backend package."""

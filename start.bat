@@ -1,12 +1,12 @@
 @echo off
 setlocal
-title HackFusion - Launcher
+title Civic Grievance Portal - Launcher
 
 set "ROOT_DIR=%~dp0"
 if "%ROOT_DIR:~-1%"=="\" set "ROOT_DIR=%ROOT_DIR:~0,-1%"
 
 echo ============================================================
-echo   HackFusion - Agentic AI Grievance Redressal System
+echo   Agentic AI Grievance Redressal System
 echo ============================================================
 echo.
 
@@ -35,11 +35,11 @@ if not exist "%ROOT_DIR%\backend\grievance_system.db" (
 
 REM 3. Start FastAPI Backend on port 8000
 echo [START] Launching FastAPI Backend (http://localhost:8000)...
-start "HackFusion Backend (8000)" cmd /k "cd /d "%ROOT_DIR%\backend" && python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000"
+start "Grievance Backend (8000)" cmd /k "cd /d "%ROOT_DIR%\backend" && python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000"
 
 REM 4. Start Next.js Frontend on port 3000
 echo [START] Launching Next.js Frontend (http://localhost:3000)...
-start "HackFusion Frontend (3000)" cmd /k "cd /d "%ROOT_DIR%\frontend" && npm run dev"
+start "Grievance Frontend (3000)" cmd /k "cd /d "%ROOT_DIR%\frontend" && npm run dev"
 
 REM 5. Wait briefly and open browser
 timeout /t 4 /nobreak >nul

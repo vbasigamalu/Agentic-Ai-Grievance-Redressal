@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "HackFusion – Nanded Grievance Portal",
+  title: "Civic Grievance Portal",
   description: "Agentic AI-powered citizen grievance redressal system",
 };
 

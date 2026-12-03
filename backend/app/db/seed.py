@@ -250,7 +250,7 @@ def seed_database(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Seed HackFusion grievance SQLite database.")
+    parser = argparse.ArgumentParser(description="Seed grievance SQLite database.")
     parser.add_argument("--reset", action="store_true", help="Drop and recreate tables before seeding.")
     parser.add_argument(
         "--with-vectors",

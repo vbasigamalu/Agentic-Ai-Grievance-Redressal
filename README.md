@@ -1,6 +1,6 @@
-# HackFusion – Agentic AI Grievance Redressal System
+# Agentic AI Grievance Redressal System
 
-A multilingual (**Marathi / Hindi / English**) agentic AI grievance redressal platform for Nanded district governance. Built with **FastAPI**, **LangGraph**, **ChromaDB**, **SQLite**, **Langfuse**, and **Next.js**.
+A multilingual (**Marathi / Hindi / English**) agentic AI grievance redressal platform for district civic governance. Built with **FastAPI**, **LangGraph**, **ChromaDB**, **SQLite**, **Langfuse**, and **Next.js**.
 
 ---
 

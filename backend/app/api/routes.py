@@ -1,4 +1,4 @@
-"""Mock Backend REST API routes for HackFusion Grievance Redressal System."""
+"""Mock Backend REST API routes for the Agentic AI Grievance Redressal System."""
 
 from __future__ import annotations
 

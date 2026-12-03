@@ -34,7 +34,7 @@ type LangCode = "en" | "hi" | "mr";
 
 const UI_LABELS: Record<LangCode, Record<string, string>> = {
   en: {
-    title: "Nanded Grievance Portal",
+    title: "Citizen Grievance Portal",
     subtitle: "Tell us your problem in your own words",
     placeholder: "Type your complaint here…",
     send: "Send",
@@ -42,7 +42,7 @@ const UI_LABELS: Record<LangCode, Record<string, string>> = {
     stop: "⏹ Stop",
     submit: "Confirm & Submit",
     edit: "Edit",
-    trackPlaceholder: "Enter ticket reference number (e.g. HF-2024-XXXXX)",
+    trackPlaceholder: "Enter ticket reference number (e.g. GRV-LIVE-00001)",
     track: "Track",
     confirm_resolution: "✓ Mark Resolved",
     dispute_resolution: "✗ Dispute",

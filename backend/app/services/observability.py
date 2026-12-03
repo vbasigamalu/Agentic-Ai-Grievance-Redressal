@@ -91,7 +91,7 @@ class ObservabilityTracer:
                     metadata=safe_metadata,
                 ) as root_span:
                     self._client.set_current_trace_as_public()
-                    tags = ["hackfusion", f"lang:{language}", f"cat:{category_id}"]
+                    tags = ["grievance-redressal", f"lang:{language}", f"cat:{category_id}"]
                     if is_sensitive:
                         tags.append("sensitive")
 

@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
-    container_name: hackfusion-backend
+    container_name: civic-grievance-backend
     ports:
       - "8000:8000"
     env_file:
@@ -18,7 +18,7 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./data:/app/data:ro
-      - hackfusion_storage:/app/storage
+      - grievance_storage:/app/storage
     restart: unless-stopped
 
   frontend:
@@ -27,7 +27,7 @@ services:
       dockerfile: frontend/Dockerfile
       args:
         NEXT_PUBLIC_BACKEND_URL: ${NEXT_PUBLIC_BACKEND_URL:-http://localhost:8000}
-    container_name: hackfusion-frontend
+    container_name: civic-grievance-frontend
     ports:
       - "3000:3000"
     env_file:
@@ -42,7 +42,7 @@ services:
   # Optional: run `docker compose --profile local-ollama up --build` on machines without host Ollama
   ollama:
     image: ollama/ollama:latest
-    container_name: hackfusion-ollama
+    container_name: civic-grievance-ollama
     profiles: ["local-ollama"]
     ports:
       - "11434:11434"
@@ -51,5 +51,5 @@ services:
     restart: unless-stopped
 
 volumes:
-  hackfusion_storage:
+  grievance_storage:
   ollama_models:

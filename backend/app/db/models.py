@@ -1,4 +1,4 @@
-"""SQLAlchemy ORM models matching the HackFusion dataset pack and live backend."""
+"""SQLAlchemy ORM models matching the grievance dataset pack and live backend."""
 
 from __future__ import annotations
 

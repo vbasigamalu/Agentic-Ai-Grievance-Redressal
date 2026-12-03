@@ -60,7 +60,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="HackFusion Agentic Grievance Redressal System",
+    title="Agentic AI Grievance Redressal System",
     version="0.5.0",
     description="Mock CMS backend, audit logging, RAG, LangGraph agents, and proactive SLA intelligence.",
     lifespan=lifespan,
