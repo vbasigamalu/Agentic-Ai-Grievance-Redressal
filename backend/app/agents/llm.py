@@ -110,5 +110,71 @@ class UnifiedLLMClient:
 
         return (None, "offline_fallback", "semantic-rule-fallback", "; ".join(errors))
 
+    def generate_vision_structured(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        image_base64: str,
+        mime_type: str,
+        schema: Type[T],
+        temperature: float = 0.1,
+    ) -> tuple[Optional[T], str, str, Optional[str]]:
+        """Call a vision-capable model (Ollama vision -> Groq vision -> Gemini/OpenAI) with base64 image."""
+        candidates: list[str] = [settings.llm_provider]
+        if (
+            settings.llm_fallback_provider
+            and settings.llm_fallback_provider != settings.llm_provider
+        ):
+            candidates.append(settings.llm_fallback_provider)
+
+        errors: list[str] = []
+        data_url = f"data:{mime_type};base64,{image_base64}"
+        for provider in candidates:
+            cfg = _provider_config(provider)
+            if cfg is None:
+                errors.append(f"{provider}: not configured")
+                continue
+
+            base_url, api_key, model_name = cfg
+            if provider.strip().lower() == "ollama":
+                model_name = settings.ollama_vision_model
+            elif provider.strip().lower() == "groq":
+                model_name = settings.groq_vision_model
+
+            try:
+                client = OpenAI(
+                    base_url=base_url,
+                    api_key=api_key,
+                    timeout=float(settings.llm_timeout_seconds),
+                    max_retries=1,
+                )
+                kwargs: dict[str, Any] = {
+                    "model": model_name,
+                    "temperature": temperature,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": user_prompt},
+                                {"type": "image_url", "image_url": {"url": data_url}},
+                            ],
+                        },
+                    ],
+                }
+                if provider in {"groq", "openai", "ollama"}:
+                    kwargs["response_format"] = {"type": "json_object"}
+
+                resp = client.chat.completions.create(**kwargs)
+                raw = resp.choices[0].message.content or ""
+                data = _extract_json_block(raw)
+                parsed = schema.model_validate(data)
+                return (parsed, provider, model_name, None)
+            except Exception as exc:
+                errors.append(f"{provider}({model_name}): {exc}")
+
+        return (None, "offline_fallback", "exif-vision-fallback", "; ".join(errors))
+
 
 llm_client = UnifiedLLMClient()

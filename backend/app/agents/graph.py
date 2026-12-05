@@ -48,6 +48,10 @@ class GrievanceWorkflowState(TypedDict, total=False):
     ai_sentiment: str
     llm_provider_used: str
     llm_model_used: str
+    attachment_filename: Optional[str]
+    ai_image_assessment: Optional[str]
+    image_gps_lat: Optional[float]
+    image_gps_lng: Optional[float]
     citizen_confirmed: bool
 
     # Computed intermediate states
@@ -118,6 +122,8 @@ def run_grievance_graph(
                     "language": update.get("language", state.get("language")),
                     "citizen_confirmed": True,
                     "taluka": update.get("broad_location_taluka", state.get("broad_location_taluka")),
+                    "has_image": bool(state.get("attachment_filename")),
+                    "has_exif_gps": state.get("image_gps_lat") is not None,
                 },
                 output_summary={
                     "proposed_category_id": update.get("category_id", state.get("category_id")),
@@ -314,6 +320,10 @@ def run_grievance_graph(
             resolved_at=now if state["final_status"] == "Auto-Resolved" else None,
             resolution_text=state.get("resolution_text"),
             resolution_actor=state["resolution_actor"],
+            attachment_filename=state.get("attachment_filename"),
+            ai_image_assessment=state.get("ai_image_assessment"),
+            image_gps_lat=None if redact else state.get("image_gps_lat"),
+            image_gps_lng=None if redact else state.get("image_gps_lng"),
         )
         db.add(grievance)
         db.flush()
@@ -527,6 +537,10 @@ def run_grievance_graph(
         "ai_sentiment": confirmed_payload.get("ai_sentiment", "CONCERNED"),
         "llm_provider_used": confirmed_payload.get("llm_provider_used", "ollama"),
         "llm_model_used": confirmed_payload.get("llm_model_used", "qwen2.5:7b"),
+        "attachment_filename": confirmed_payload.get("attachment_filename"),
+        "ai_image_assessment": confirmed_payload.get("ai_image_assessment"),
+        "image_gps_lat": confirmed_payload.get("image_gps_lat"),
+        "image_gps_lng": confirmed_payload.get("image_gps_lng"),
         "citizen_confirmed": True,
         "spans": [],
     }

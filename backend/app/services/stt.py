@@ -58,7 +58,14 @@ def _decode_audio_to_float32(file_path: str, sampling_rate: int = 16000) -> np.n
         return np.zeros(0, dtype=np.float32)
 
     pcm = np.concatenate(chunks)
-    return pcm.astype(np.float32) / 32768.0
+    audio_f32 = pcm.astype(np.float32) / 32768.0
+    if audio_f32.size:
+        audio_f32 = audio_f32 - float(np.mean(audio_f32))
+        peak = float(np.max(np.abs(audio_f32)))
+        # Boost quiet laptop microphone signals gently without amplifying dead silence
+        if 1e-4 < peak < 0.25:
+            audio_f32 = audio_f32 * min(0.6 / peak, 12.0)
+    return audio_f32
 
 
 def transcribe_audio_bytes(
@@ -78,9 +85,11 @@ def transcribe_audio_bytes(
     suffix = Path(filename).suffix or ".webm"
 
     errors: list[str] = []
-    modes = [settings.whisper_mode]
-    if "groq" not in modes:
-        modes.append("groq")
+    primary_mode = settings.whisper_mode.strip().lower()
+    modes = [primary_mode]
+    for fallback_mode in ("local", "groq"):
+        if fallback_mode not in modes:
+            modes.append(fallback_mode)
 
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         tmp.write(audio_bytes)
@@ -103,7 +112,8 @@ def transcribe_audio_bytes(
                     segments, info = model.transcribe(
                         audio_np,
                         language=lang,
-                        beam_size=1,
+                        beam_size=3,
+                        condition_on_previous_text=False,
                         vad_filter=True,
                     )
                     transcript = " ".join(seg.text.strip() for seg in segments).strip()
@@ -113,7 +123,8 @@ def transcribe_audio_bytes(
                         segments, info = model.transcribe(
                             audio_np,
                             language=lang,
-                            beam_size=1,
+                            beam_size=3,
+                            condition_on_previous_text=False,
                             vad_filter=False,
                         )
                         transcript = " ".join(seg.text.strip() for seg in segments).strip()

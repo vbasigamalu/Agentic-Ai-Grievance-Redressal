@@ -179,6 +179,10 @@ class Grievance(Base):
 
     dispute_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     dispute_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    attachment_filename: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
+    ai_image_assessment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    image_gps_lat: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    image_gps_lng: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     langfuse_trace_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     langfuse_trace_url: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
 

@@ -151,6 +151,10 @@ class GrievanceOut(BaseModel):
     resolution_actor: str
     dispute_count: int
     dispute_reason: Optional[str] = None
+    attachment_filename: Optional[str] = None
+    ai_image_assessment: Optional[str] = None
+    image_gps_lat: Optional[float] = None
+    image_gps_lng: Optional[float] = None
     langfuse_trace_id: Optional[str] = None
     langfuse_trace_url: Optional[str] = None
     created_at: datetime
@@ -320,7 +324,39 @@ class AgentProcessIn(BaseModel):
     ai_sentiment: Optional[str] = None
     llm_provider_used: str = "ollama"
     llm_model_used: str = "qwen2.5:7b"
+    attachment_filename: Optional[str] = None
+    ai_image_assessment: Optional[str] = None
+    image_gps_lat: Optional[float] = None
+    image_gps_lng: Optional[float] = None
     citizen_confirmed: bool = False
+
+
+class ImageAnalyzeOut(BaseModel):
+    attachment_filename: str
+    attachment_url: str
+    exif_gps_found: bool
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    location_source: str
+    broad_location_taluka: Optional[str] = None
+    broad_location_locality: Optional[str] = None
+    language: str
+    category_id: str
+    category: str
+    subcategory: str
+    confidence: float
+    urgency: str
+    sentiment: str
+    affected_population_estimate: int
+    normalized_description: str
+    ai_summary: str
+    ai_image_assessment: str
+    missing_details: list[str]
+    follow_up_question: Optional[str] = None
+    ready_for_confirmation: bool
+    vision_provider_used: str
+    vision_model_used: str
+    vision_fallback_note: Optional[str] = None
 
 
 class AgentProcessOut(BaseModel):

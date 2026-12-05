@@ -2,7 +2,9 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  BACKEND_ORIGIN,
   intakeTurn,
+  analyzeImage,
   agentProcess,
   getGrievance,
   confirmResolution,
@@ -93,6 +95,8 @@ const UI_LABELS: Record<LangCode, Record<string, string>> = {
 interface ChatMessage {
   role: "citizen" | "ai";
   content: string;
+  imageUrl?: string;
+  exifBadge?: string;
   timestamp: Date;
 }
 
@@ -168,6 +172,23 @@ function TicketCreatedScreen({
                 <Badge color="blue">{labels.ai_label}</Badge>
               </span>
               <p className="mt-1 text-slate-700 italic">{g.ai_summary}</p>
+            </div>
+          )}
+          {g.attachment_filename && (
+            <div className="col-span-2 border-t pt-2 mt-1 space-y-1.5">
+              <span className="text-slate-500 text-xs flex items-center gap-1.5">
+                📷 Attached Photo (EXIF stripped for safety)
+                {g.image_gps_lat != null && g.image_gps_lng != null && !g.is_identity_hiding && (
+                  <Badge color="green">
+                    📍 EXIF GPS: {g.image_gps_lat.toFixed(5)}, {g.image_gps_lng.toFixed(5)}
+                  </Badge>
+                )}
+              </span>
+              <img
+                src={`${BACKEND_ORIGIN}/api/attachments/${g.attachment_filename}`}
+                alt="Complaint attachment"
+                className="max-h-48 rounded-lg border object-cover"
+              />
             </div>
           )}
         </div>
@@ -296,6 +317,25 @@ function DraftConfirmCard({
       <div className="bg-white rounded p-2 text-sm text-slate-700 border">
         {draft.normalized_description || draft.ai_summary}
       </div>
+      {draft.attachment_filename && (
+        <div className="bg-white rounded p-2 border space-y-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <Badge color="purple">📷 Photo Attached</Badge>
+            {draft.exif_gps_found && draft.image_gps_lat != null && draft.image_gps_lng != null ? (
+              <Badge color="green">
+                📍 EXIF GPS: {draft.image_gps_lat.toFixed(5)}, {draft.image_gps_lng.toFixed(5)}
+              </Badge>
+            ) : (
+              <Badge color="gray">No EXIF GPS in photo</Badge>
+            )}
+          </div>
+          <img
+            src={`${BACKEND_ORIGIN}/api/attachments/${draft.attachment_filename}`}
+            alt="Uploaded complaint"
+            className="max-h-40 rounded border object-cover"
+          />
+        </div>
+      )}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         <input
           type="text"
@@ -581,10 +621,15 @@ export default function CitizenPage() {
   const [submitting, setSubmitting] = useState(false);
   const [ticketResult, setTicketResult] = useState<AgentProcessOut | null>(null);
 
-  // Voice recording
+  // Voice recording & image upload
   const [recording, setRecording] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [imageDraftContext, setImageDraftContext] = useState<IntakeDraftOut | null>(null);
   const mediaRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
 
   const chatEndRef = useRef<HTMLDivElement>(null);
 
@@ -592,10 +637,14 @@ export default function CitizenPage() {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, draft]);
 
-  const addMessage = (role: ChatMessage["role"], content: string) => {
+  const addMessage = (
+    role: ChatMessage["role"],
+    content: string,
+    extra?: { imageUrl?: string; exifBadge?: string }
+  ) => {
     setMessages((prev) => [
       ...prev,
-      { role, content, timestamp: new Date() },
+      { role, content, ...extra, timestamp: new Date() },
     ]);
   };
 
@@ -608,19 +657,33 @@ export default function CitizenPage() {
       setDraft(null);
       setLoading(true);
 
+      const basePrior = priorDraft ?? imageDraftContext ?? undefined;
       try {
         const result = await intakeTurn({
           message: text,
           language_hint: lang,
-          prior_draft: priorDraft
-            ? (priorDraft as unknown as Record<string, unknown>)
+          prior_draft: basePrior
+            ? (basePrior as unknown as Record<string, unknown>)
             : undefined,
         });
 
-        addMessage("ai", result.follow_up_question ?? result.ai_summary);
+        const mergedResult: IntakeDraftOut = imageDraftContext
+          ? {
+              ...result,
+              attachment_filename: imageDraftContext.attachment_filename,
+              attachment_url: imageDraftContext.attachment_url,
+              ai_image_assessment: imageDraftContext.ai_image_assessment,
+              image_gps_lat: imageDraftContext.image_gps_lat,
+              image_gps_lng: imageDraftContext.image_gps_lng,
+              exif_gps_found: imageDraftContext.exif_gps_found,
+              location_source: imageDraftContext.location_source,
+            }
+          : result;
 
-        if (result.ready_for_confirmation) {
-          setDraft(result);
+        addMessage("ai", mergedResult.follow_up_question ?? mergedResult.ai_summary);
+
+        if (mergedResult.ready_for_confirmation) {
+          setDraft(mergedResult);
         }
       } catch (e) {
         setError(String(e));
@@ -628,8 +691,76 @@ export default function CitizenPage() {
         setLoading(false);
       }
     },
-    [lang]
+    [lang, imageDraftContext]
   );
+
+  const handleImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    setError(null);
+    setDraft(null);
+    const caption = input.trim();
+    setInput("");
+    const previewUrl = URL.createObjectURL(file);
+    addMessage(
+      "citizen",
+      caption ? `📷 Photo uploaded: ${caption}` : "📷 Uploaded complaint photo",
+      { imageUrl: previewUrl }
+    );
+    setLoading(true);
+
+    try {
+      const res = await analyzeImage(file, caption || undefined, lang);
+      const exifBadge = res.exif_gps_found && res.latitude != null && res.longitude != null
+        ? `📍 EXIF GPS: ${res.latitude.toFixed(5)}, ${res.longitude.toFixed(5)}${res.broad_location_taluka ? ` (${res.broad_location_taluka})` : ""}`
+        : "No EXIF GPS metadata found in image";
+
+      const syntheticDraft: IntakeDraftOut = {
+        language: res.language,
+        raw_input: caption
+          ? `${res.normalized_description} (Photo: ${res.attachment_filename})`
+          : `${res.normalized_description} (Image-only upload: ${res.attachment_filename})`,
+        normalized_description: res.normalized_description,
+        category_id: res.category_id,
+        category: res.category,
+        subcategory: res.subcategory,
+        confidence: res.confidence,
+        broad_location_taluka: res.broad_location_taluka,
+        broad_location_locality: res.broad_location_locality,
+        urgency: res.urgency,
+        sentiment: res.sentiment,
+        affected_population_estimate: res.affected_population_estimate,
+        ai_summary: res.ai_summary,
+        missing_details: res.missing_details,
+        follow_up_question: res.follow_up_question,
+        ready_for_confirmation: res.ready_for_confirmation,
+        llm_provider_used: res.vision_provider_used,
+        llm_model_used: res.vision_model_used,
+        llm_fallback_note: res.vision_fallback_note,
+        attachment_filename: res.attachment_filename,
+        attachment_url: res.attachment_url,
+        ai_image_assessment: res.ai_image_assessment,
+        image_gps_lat: res.latitude,
+        image_gps_lng: res.longitude,
+        exif_gps_found: res.exif_gps_found,
+        location_source: res.location_source,
+      };
+
+      setImageDraftContext(syntheticDraft);
+      addMessage("ai", res.follow_up_question ?? res.ai_image_assessment, {
+        exifBadge,
+      });
+      if (res.ready_for_confirmation) {
+        setDraft(syntheticDraft);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Image analysis failed.");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleConfirmSubmit = async () => {
     if (!draft) return;
@@ -650,10 +781,15 @@ export default function CitizenPage() {
         affected_population_estimate: draft.affected_population_estimate,
         ai_summary: draft.ai_summary,
         ai_sentiment: draft.sentiment,
+        attachment_filename: draft.attachment_filename ?? undefined,
+        ai_image_assessment: draft.ai_image_assessment ?? undefined,
+        image_gps_lat: draft.image_gps_lat ?? undefined,
+        image_gps_lng: draft.image_gps_lng ?? undefined,
         citizen_confirmed: true,
       });
       setTicketResult(result);
       setDraft(null);
+      setImageDraftContext(null);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -662,19 +798,52 @@ export default function CitizenPage() {
   };
 
   const startRecording = async () => {
+    setError(null);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const rec = new MediaRecorder(stream);
+      const preferredTypes = [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/mp4",
+        "audio/ogg;codecs=opus",
+      ];
+      const mimeType =
+        typeof MediaRecorder.isTypeSupported === "function"
+          ? preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) ?? ""
+          : "";
+      const rec = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+
       chunksRef.current = [];
-      rec.ondataavailable = (e) => chunksRef.current.push(e.data);
+      rec.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) {
+          chunksRef.current.push(e.data);
+        }
+      };
       rec.onstop = async () => {
-        const blob = new Blob(chunksRef.current, { type: "audio/webm" });
+        if (timerRef.current) {
+          clearInterval(timerRef.current);
+          timerRef.current = null;
+        }
+        stream.getTracks().forEach((t) => t.stop());
+
+        const blobType = rec.mimeType || mimeType || "audio/webm";
+        const blob = new Blob(chunksRef.current, { type: blobType });
+        if (blob.size < 100) {
+          setError("Recording was too short or empty. Please speak for 1-2 seconds before clicking Stop.");
+          return;
+        }
+
+        setTranscribing(true);
         try {
           const result = await transcribeAudio(blob, lang);
           if (result.text) {
             setInput((prev) => (prev ? `${prev} ${result.text}` : result.text));
           } else {
-            setError("No speech detected in recording. Please speak clearly and try again.");
+            setError(
+              "No speech detected in recording. Speak clearly near the mic, or set GROQ_API_KEY + WHISPER_MODE=groq for faster/more accurate Marathi & Hindi STT."
+            );
           }
         } catch (err) {
           setError(
@@ -682,10 +851,16 @@ export default function CitizenPage() {
               ? err.message
               : "Voice transcription failed. Please type instead."
           );
+        } finally {
+          setTranscribing(false);
         }
-        stream.getTracks().forEach((t) => t.stop());
       };
-      rec.start();
+
+      setRecordingSeconds(0);
+      timerRef.current = setInterval(() => {
+        setRecordingSeconds((s) => s + 1);
+      }, 1000);
+      rec.start(250);
       mediaRef.current = rec;
       setRecording(true);
     } catch {
@@ -694,6 +869,10 @@ export default function CitizenPage() {
   };
 
   const stopRecording = () => {
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
     mediaRef.current?.stop();
     setRecording(false);
   };
@@ -702,6 +881,7 @@ export default function CitizenPage() {
     setTicketResult(null);
     setMessages([]);
     setDraft(null);
+    setImageDraftContext(null);
     setError(null);
   };
 
@@ -800,6 +980,20 @@ export default function CitizenPage() {
                         🤖 AI_SYSTEM
                       </span>
                     )}
+                    {msg.imageUrl && (
+                      <img
+                        src={msg.imageUrl}
+                        alt="Uploaded photo"
+                        className="max-h-40 rounded-lg mb-2 object-cover border border-white/20"
+                      />
+                    )}
+                    {msg.exifBadge && (
+                      <div className="mb-1">
+                        <Badge color={msg.exifBadge.startsWith("📍") ? "green" : "gray"}>
+                          {msg.exifBadge}
+                        </Badge>
+                      </div>
+                    )}
                     {msg.content}
                   </div>
                 </div>
@@ -846,6 +1040,26 @@ export default function CitizenPage() {
               <div ref={chatEndRef} />
             </div>
 
+            {/* Voice status indicator */}
+            {(recording || transcribing) && (
+              <div className="mb-2 px-3 py-1.5 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-800 flex items-center gap-2">
+                {recording ? (
+                  <>
+                    <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
+                    <span>
+                      Listening ({recordingSeconds}s)… Speak now, then click{" "}
+                      <strong>{labels.stop}</strong> to transcribe with Whisper.
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Spinner size={3} />
+                    <span>Transcribing speech with Whisper… please wait.</span>
+                  </>
+                )}
+              </div>
+            )}
+
             {/* Input bar */}
             <div className="bg-white border border-slate-200 rounded-2xl shadow-md p-2 flex gap-2 items-end">
               <textarea
@@ -861,21 +1075,39 @@ export default function CitizenPage() {
                 }}
                 rows={1}
               />
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="hidden"
+                onChange={handleImageSelect}
+              />
+              {/* Photo upload button */}
+              <button
+                type="button"
+                onClick={() => imageInputRef.current?.click()}
+                disabled={loading || recording || transcribing}
+                className="p-2 rounded-xl text-sm font-medium bg-slate-100 text-slate-600 hover:bg-slate-200 disabled:opacity-50 transition"
+                title="Upload photo (reads EXIF GPS location automatically)"
+              >
+                📷 Photo
+              </button>
               {/* Voice button */}
               <button
                 onClick={recording ? stopRecording : startRecording}
+                disabled={transcribing}
                 className={`p-2 rounded-xl text-sm font-medium transition ${
                   recording
                     ? "bg-red-100 text-red-600 animate-pulse"
-                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200 disabled:opacity-50"
                 }`}
                 title="Voice input"
               >
-                {recording ? labels.stop : labels.record}
+                {recording ? labels.stop : transcribing ? "⏳…" : labels.record}
               </button>
               <button
                 onClick={() => sendMessage(input, draft ?? undefined)}
-                disabled={loading || !input.trim()}
+                disabled={loading || transcribing || !input.trim()}
                 className="px-4 py-2 bg-blue-600 text-white rounded-xl text-sm font-semibold hover:bg-blue-700 disabled:opacity-50 transition"
               >
                 {labels.send}

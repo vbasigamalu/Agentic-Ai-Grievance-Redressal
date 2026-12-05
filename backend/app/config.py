@@ -41,10 +41,14 @@ class Settings:
 
     ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")
     ollama_model: str = os.getenv("OLLAMA_MODEL", "qwen2.5:7b")
+    ollama_vision_model: str = os.getenv("OLLAMA_VISION_MODEL", "qwen2.5vl:7b")
 
     groq_api_key: str = os.getenv("GROQ_API_KEY", "")
     groq_base_url: str = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
     groq_model: str = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    groq_vision_model: str = os.getenv(
+        "GROQ_VISION_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct"
+    )
 
     gemini_api_key: str = os.getenv("GEMINI_API_KEY", "")
     gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
@@ -78,6 +82,10 @@ class Settings:
 
     mock_backend_url: str = os.getenv("MOCK_BACKEND_URL", "http://127.0.0.1:8000")
     external_webhook_url: str = os.getenv("EXTERNAL_WEBHOOK_URL", "")
+    upload_dir: str = os.getenv("UPLOAD_DIR", (BACKEND_DIR / "uploads").as_posix())
+    reverse_geocode_enabled: bool = (
+        os.getenv("REVERSE_GEOCODE_ENABLED", "true").lower() == "true"
+    )
 
 
 settings = Settings()

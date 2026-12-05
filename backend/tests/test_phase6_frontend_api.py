@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from io import BytesIO
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from PIL import ExifTags, Image
+from PIL.TiffImagePlugin import IFDRational
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
@@ -198,4 +203,101 @@ def test_status_update_dispatches_email_webhook_and_preserves_masking(phase6_cli
         assert sent["is_simulated"] is False
         assert "In Progress" in sent["subject"]
         assert "Line crew dispatched." in sent["body"]
+
+
+def _make_jpeg_with_gps(lat_deg: int = 19, lat_min: int = 8, lat_sec: float = 17.88,
+                        lon_deg: int = 77, lon_min: int = 19, lon_sec: float = 15.6) -> bytes:
+    img = Image.new("RGB", (64, 64), color=(120, 160, 200))
+    exif = Image.Exif()
+    exif[ExifTags.IFD.GPSInfo] = {
+        1: "N",
+        2: (IFDRational(lat_deg), IFDRational(lat_min), IFDRational(int(lat_sec * 100), 100)),
+        3: "E",
+        4: (IFDRational(lon_deg), IFDRational(lon_min), IFDRational(int(lon_sec * 100), 100)),
+    }
+    buf = BytesIO()
+    img.save(buf, format="JPEG", exif=exif)
+    return buf.getvalue()
+
+
+def test_image_exif_gps_stripping_vision_and_identity_hiding(phase6_client: TestClient, tmp_path):
+    from app.services.vision import _VisionAssessmentSchema, extract_exif_gps
+
+    raw_jpeg = _make_jpeg_with_gps()
+    coords = extract_exif_gps(raw_jpeg)
+    assert coords is not None
+    assert abs(coords[0] - 19.1383) < 0.01
+    assert abs(coords[1] - 77.3210) < 0.01
+
+    mock_parsed = _VisionAssessmentSchema(
+        category_id="C001",
+        confidence=0.89,
+        normalized_description="Deep pothole on main road visible in photo.",
+        visual_observation="Large damaged road pothole filled with water.",
+        visible_location_text=None,
+        urgency="HIGH",
+        sentiment="CONCERNED",
+        affected_population_estimate=25,
+    )
+
+    from app.config import settings as real_settings
+
+    test_settings = replace(real_settings, upload_dir=str(tmp_path))
+
+    with patch("app.services.vision.settings", test_settings), patch(
+        "app.api.routes.settings", test_settings
+    ), patch(
+        "app.services.vision.reverse_geocode_coords", return_value=("Bhokar", "Station Road")
+    ), patch(
+        "app.services.vision.llm_client.generate_vision_structured",
+        return_value=(mock_parsed, "ollama", "qwen2.5vl:7b", None),
+    ):
+        resp = phase6_client.post(
+            "/api/intake/analyze-image",
+            files={"image": ("road.jpg", raw_jpeg, "image/jpeg")},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["exif_gps_found"] is True
+        assert abs(data["latitude"] - 19.1383) < 0.01
+        assert data["broad_location_taluka"] == "Bhokar"
+        assert data["broad_location_locality"] == "Station Road"
+        assert data["category_id"] == "C001"
+        assert data["ready_for_confirmation"] is True
+        assert "[AI-Generated Visual Assessment • Unverified]" in data["ai_image_assessment"]
+
+        # Saved file MUST have EXIF stripped
+        saved_file = tmp_path / data["attachment_filename"]
+        assert saved_file.is_file()
+        assert extract_exif_gps(saved_file.read_bytes()) is None
+
+        # Attachment fetch endpoint serves the sanitized image
+        img_get = phase6_client.get(data["attachment_url"])
+        assert img_get.status_code == 200
+
+    # Identity-hiding (C030) MUST redact photo GPS coordinates
+    sens_submit = phase6_client.post(
+        "/api/agents/process",
+        json={
+            "raw_input": "Photo complaint under confidential health access category.",
+            "language": "en",
+            "category_id": "C030",
+            "normalized_description": "Confidential health access photo issue.",
+            "confidence": 0.90,
+            "broad_location_taluka": "Bhokar",
+            "broad_location_locality": "Station Road",
+            "attachment_filename": data["attachment_filename"],
+            "ai_image_assessment": data["ai_image_assessment"],
+            "image_gps_lat": data["latitude"],
+            "image_gps_lng": data["longitude"],
+            "citizen_confirmed": True,
+        },
+    )
+    assert sens_submit.status_code == 201, sens_submit.text
+    g = sens_submit.json()["grievance"]
+    assert g["is_identity_hiding"] is True
+    assert g["image_gps_lat"] is None
+    assert g["image_gps_lng"] is None
+    assert g["attachment_filename"] == data["attachment_filename"]
+
 

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  BACKEND_ORIGIN,
   acknowledgeAlert,
   assignGrievance,
   confirmDuplicateGroup,
@@ -492,6 +493,11 @@ export default function OfficerPage() {
                                   <Badge color="red">SENSITIVE</Badge>
                                 </span>
                               )}
+                              {g.attachment_filename && (
+                                <span className="block mt-0.5">
+                                  <Badge color="purple">📷 Photo</Badge>
+                                </span>
+                              )}
                             </td>
                             <td className="px-3 py-2.5 max-w-xs">
                               <p className="line-clamp-2 text-slate-800">
@@ -961,6 +967,53 @@ export default function OfficerPage() {
                 </p>
               </div>
             </div>
+
+            {/* Photo Attachment & Visual Assessment */}
+            {selected.attachment_filename && (
+              <div className="border rounded-lg p-3 bg-slate-50 grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
+                <div>
+                  <span className="text-xs font-semibold text-slate-600 block mb-1">
+                    📷 Citizen Uploaded Photo (EXIF Stripped)
+                  </span>
+                  <img
+                    src={`${BACKEND_ORIGIN}/api/attachments/${selected.attachment_filename}`}
+                    alt="Complaint evidence"
+                    className="max-h-56 w-full object-contain rounded border bg-white"
+                  />
+                </div>
+                <div className="space-y-2 text-xs">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-semibold text-slate-700">
+                      AI Visual Assessment
+                    </span>
+                    <Badge color="yellow">AI-Generated • Unverified</Badge>
+                  </div>
+                  <p className="text-slate-700 bg-white border rounded p-2">
+                    {selected.ai_image_assessment || "Photo attached for officer review."}
+                  </p>
+                  {selected.is_identity_hiding ? (
+                    <Badge color="purple">📍 EXIF GPS [REDACTED]</Badge>
+                  ) : selected.image_gps_lat != null && selected.image_gps_lng != null ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge color="green">
+                        📍 Photo GPS: {selected.image_gps_lat.toFixed(5)},{" "}
+                        {selected.image_gps_lng.toFixed(5)}
+                      </Badge>
+                      <a
+                        href={`https://www.openstreetmap.org/?mlat=${selected.image_gps_lat}&mlon=${selected.image_gps_lng}#map=16/${selected.image_gps_lat}/${selected.image_gps_lng}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-blue-600 underline"
+                      >
+                        Open Map ↗
+                      </a>
+                    </div>
+                  ) : (
+                    <Badge color="gray">No EXIF GPS metadata</Badge>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Explainability & Policy Gate Breakdown */}
             <div className="bg-slate-50 border rounded-lg p-3 text-xs space-y-1">

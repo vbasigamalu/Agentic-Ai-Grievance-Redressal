@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy import desc, or_, select
 from sqlalchemy.orm import Session
 
@@ -43,6 +45,7 @@ from app.schemas import (
     HelloTraceIn,
     HelloTraceOut,
     HistoricalGrievanceOut,
+    ImageAnalyzeOut,
     IntakeDraftOut,
     IntakeTurnIn,
     NotificationOut,
@@ -66,7 +69,9 @@ from app.services.sla_predictor import (
     get_supervisor_bottlenecks,
     scan_open_grievances_sla,
 )
+from app.config import settings
 from app.services.stt import transcribe_audio_bytes
+from app.services.vision import analyze_complaint_image
 from app.services.webhook_dispatcher import notify_citizen_status_update
 
 router = APIRouter(prefix="/api", tags=["grievance-backend"])
@@ -732,6 +737,44 @@ def intake_conversational_turn(
         language_hint=payload.language_hint,
         prior_draft=payload.prior_draft,
     )
+
+
+@router.post("/intake/analyze-image", response_model=ImageAnalyzeOut)
+async def analyze_citizen_image(
+    image: UploadFile = File(...),
+    caption: Optional[str] = Form(default=None),
+    language_hint: Optional[str] = Form(default=None),
+    db: Session = Depends(get_db),
+    rag: RagService = Depends(get_rag_service),
+) -> dict[str, Any]:
+    """Extract EXIF GPS location, reverse geocode, strip EXIF, and run Vision LLM grievance analysis."""
+    image_bytes = await image.read()
+    try:
+        return analyze_complaint_image(
+            db,
+            rag,
+            image_bytes=image_bytes,
+            filename=image.filename or "photo.jpg",
+            caption=caption,
+            language_hint=language_hint,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid image upload: {exc}") from exc
+
+
+@router.get("/attachments/{filename}")
+def get_sanitized_attachment(filename: str):
+    """Serve an EXIF-stripped uploaded complaint image safely."""
+    safe_name = Path(filename).name
+    if safe_name != filename or ".." in filename:
+        raise HTTPException(status_code=400, detail="Invalid attachment filename")
+    file_path = (Path(settings.upload_dir) / safe_name).resolve()
+    upload_root = Path(settings.upload_dir).resolve()
+    if not str(file_path).startswith(str(upload_root)) or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    return FileResponse(path=str(file_path))
 
 
 @router.post("/agents/process", response_model=AgentProcessOut, status_code=201)

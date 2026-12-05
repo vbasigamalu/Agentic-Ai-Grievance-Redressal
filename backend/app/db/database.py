@@ -41,11 +41,19 @@ def init_db() -> None:
     inspector = inspect(engine)
     if "grievances" in inspector.get_table_names():
         cols = {c["name"] for c in inspector.get_columns("grievances")}
-        if "citizen_contact_delivery" not in cols:
-            with engine.begin() as conn:
-                conn.execute(
-                    text("ALTER TABLE grievances ADD COLUMN citizen_contact_delivery VARCHAR(256)")
-                )
+        migrations = {
+            "citizen_contact_delivery": "VARCHAR(256)",
+            "attachment_filename": "VARCHAR(256)",
+            "ai_image_assessment": "TEXT",
+            "image_gps_lat": "FLOAT",
+            "image_gps_lng": "FLOAT",
+        }
+        with engine.begin() as conn:
+            for col_name, col_type in migrations.items():
+                if col_name not in cols:
+                    conn.execute(
+                        text(f"ALTER TABLE grievances ADD COLUMN {col_name} {col_type}")
+                    )
 
 
 def get_db() -> Generator[Session, None, None]:

@@ -4,6 +4,7 @@
  */
 
 const BASE = process.env.NEXT_PUBLIC_BACKEND_URL ?? "http://localhost:8000";
+export const BACKEND_ORIGIN = BASE;
 
 async function api<T>(
   path: string,
@@ -79,6 +80,10 @@ export interface GrievanceOut {
   resolution_actor: string;
   dispute_count: number;
   dispute_reason: string | null;
+  attachment_filename: string | null;
+  ai_image_assessment: string | null;
+  image_gps_lat: number | null;
+  image_gps_lng: number | null;
   langfuse_trace_id: string | null;
   langfuse_trace_url: string | null;
   created_at: string;
@@ -105,6 +110,41 @@ export interface IntakeDraftOut {
   llm_provider_used: string;
   llm_model_used: string;
   llm_fallback_note: string | null;
+  attachment_filename?: string | null;
+  attachment_url?: string | null;
+  ai_image_assessment?: string | null;
+  image_gps_lat?: number | null;
+  image_gps_lng?: number | null;
+  exif_gps_found?: boolean;
+  location_source?: string;
+}
+
+export interface ImageAnalyzeOut {
+  attachment_filename: string;
+  attachment_url: string;
+  exif_gps_found: boolean;
+  latitude: number | null;
+  longitude: number | null;
+  location_source: string;
+  broad_location_taluka: string | null;
+  broad_location_locality: string | null;
+  language: string;
+  category_id: string;
+  category: string;
+  subcategory: string;
+  confidence: number;
+  urgency: string;
+  sentiment: string;
+  affected_population_estimate: number;
+  normalized_description: string;
+  ai_summary: string;
+  ai_image_assessment: string;
+  missing_details: string[];
+  follow_up_question: string | null;
+  ready_for_confirmation: boolean;
+  vision_provider_used: string;
+  vision_model_used: string;
+  vision_fallback_note: string | null;
 }
 
 export interface AgentProcessOut {
@@ -250,8 +290,16 @@ export const intakeTurn = (body: {
 }) => api<IntakeDraftOut>("/intake/turn", { method: "POST", body: JSON.stringify(body) });
 
 export const transcribeAudio = async (blob: Blob, languageHint?: string) => {
+  const mime = (blob.type || "").toLowerCase();
+  const ext = mime.includes("mp4")
+    ? "mp4"
+    : mime.includes("ogg")
+    ? "ogg"
+    : mime.includes("wav")
+    ? "wav"
+    : "webm";
   const form = new FormData();
-  form.append("audio", blob, "recording.webm");
+  form.append("audio", blob, `recording.${ext}`);
   if (languageHint) {
     form.append("language_hint", languageHint);
   }
@@ -263,7 +311,36 @@ export const transcribeAudio = async (blob: Blob, languageHint?: string) => {
     const text = await res.text().catch(() => res.statusText);
     throw new Error(`Transcribe failed (${res.status}): ${text}`);
   }
-  return res.json() as Promise<{ text: string; language: string }>;
+  return res.json() as Promise<{
+    text: string;
+    language: string;
+    provider_used?: string;
+    model_used?: string;
+  }>;
+};
+
+export const analyzeImage = async (
+  file: File,
+  caption?: string,
+  languageHint?: string
+) => {
+  const form = new FormData();
+  form.append("image", file);
+  if (caption) {
+    form.append("caption", caption);
+  }
+  if (languageHint) {
+    form.append("language_hint", languageHint);
+  }
+  const res = await fetch(`${BASE}/api/intake/analyze-image`, {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => res.statusText);
+    throw new Error(`Image analysis failed (${res.status}): ${text}`);
+  }
+  return res.json() as Promise<ImageAnalyzeOut>;
 };
 
 export const agentProcess = (body: {
@@ -280,6 +357,10 @@ export const agentProcess = (body: {
   affected_population_estimate?: number;
   ai_summary?: string;
   ai_sentiment?: string;
+  attachment_filename?: string;
+  ai_image_assessment?: string;
+  image_gps_lat?: number;
+  image_gps_lng?: number;
   citizen_confirmed?: boolean;
 }) => api<AgentProcessOut>("/agents/process", { method: "POST", body: JSON.stringify(body) });
 
