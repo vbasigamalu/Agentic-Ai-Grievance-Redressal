@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   BACKEND_ORIGIN,
@@ -204,10 +205,13 @@ function TicketCreatedScreen({
                   </Badge>
                 )}
               </span>
-              <img
+              <Image
                 src={`${BACKEND_ORIGIN}/api/attachments/${g.attachment_filename}`}
                 alt="Complaint attachment"
-                className="max-h-48 rounded-lg border object-cover"
+                width={480}
+                height={192}
+                unoptimized
+                className="w-auto max-h-48 rounded-lg border object-cover"
               />
             </div>
           )}
@@ -368,10 +372,13 @@ function DraftConfirmCard({
               <Badge color="gray">No EXIF GPS in photo</Badge>
             )}
           </div>
-          <img
+          <Image
             src={`${BACKEND_ORIGIN}/api/attachments/${draft.attachment_filename}`}
             alt="Uploaded complaint"
-            className="max-h-40 rounded border object-cover"
+            width={400}
+            height={160}
+            unoptimized
+            className="w-auto max-h-40 rounded border object-cover"
           />
         </div>
       )}
@@ -464,12 +471,12 @@ function StatusTracker({ labels }: { labels: Record<string, string> }) {
 
   const evidence = grievance?.retrieved_evidence_json
     ? (() => {
-        try {
-          return JSON.parse(grievance.retrieved_evidence_json)?.results ?? [];
-        } catch {
-          return [];
-        }
-      })()
+      try {
+        return JSON.parse(grievance.retrieved_evidence_json)?.results ?? [];
+      } catch {
+        return [];
+      }
+    })()
     : [];
 
   return (
@@ -552,8 +559,8 @@ function StatusTracker({ labels }: { labels: Record<string, string> }) {
                   grievance.priority_label === "CRITICAL"
                     ? "red"
                     : grievance.priority_label === "HIGH"
-                    ? "orange"
-                    : "gray"
+                      ? "orange"
+                      : "gray"
                 }
               >
                 {grievance.priority_label}
@@ -609,23 +616,23 @@ function StatusTracker({ labels }: { labels: Record<string, string> }) {
           {/* Action buttons */}
           {(grievance.status === "Resolved" ||
             grievance.status === "Auto-Resolved") && (
-            <div className="flex gap-2 mt-3">
-              <button
-                onClick={handleConfirm}
-                disabled={loading}
-                className="flex-1 py-2 bg-green-600 text-white rounded-lg text-sm font-semibold hover:bg-green-700 disabled:opacity-60 transition"
-              >
-                {labels.confirm_resolution}
-              </button>
-              <button
-                onClick={handleDispute}
-                disabled={loading}
-                className="flex-1 py-2 border border-red-300 text-red-700 rounded-lg text-sm font-semibold hover:bg-red-50 disabled:opacity-60 transition"
-              >
-                {labels.dispute_resolution}
-              </button>
-            </div>
-          )}
+              <div className="flex gap-2 mt-3">
+                <button
+                  onClick={handleConfirm}
+                  disabled={loading}
+                  className="flex-1 py-2 bg-green-600 text-white rounded-lg text-sm font-semibold hover:bg-green-700 disabled:opacity-60 transition"
+                >
+                  {labels.confirm_resolution}
+                </button>
+                <button
+                  onClick={handleDispute}
+                  disabled={loading}
+                  className="flex-1 py-2 border border-red-300 text-red-700 rounded-lg text-sm font-semibold hover:bg-red-50 disabled:opacity-60 transition"
+                >
+                  {labels.dispute_resolution}
+                </button>
+              </div>
+            )}
 
           {grievance.langfuse_trace_url && (
             <a
@@ -766,15 +773,15 @@ export default function CitizenPage() {
 
         const mergedResult: IntakeDraftOut = imageDraftContext
           ? {
-              ...result,
-              attachment_filename: imageDraftContext.attachment_filename,
-              attachment_url: imageDraftContext.attachment_url,
-              ai_image_assessment: imageDraftContext.ai_image_assessment,
-              image_gps_lat: imageDraftContext.image_gps_lat,
-              image_gps_lng: imageDraftContext.image_gps_lng,
-              exif_gps_found: imageDraftContext.exif_gps_found,
-              location_source: imageDraftContext.location_source,
-            }
+            ...result,
+            attachment_filename: imageDraftContext.attachment_filename,
+            attachment_url: imageDraftContext.attachment_url,
+            ai_image_assessment: imageDraftContext.ai_image_assessment,
+            image_gps_lat: imageDraftContext.image_gps_lat,
+            image_gps_lng: imageDraftContext.image_gps_lng,
+            exif_gps_found: imageDraftContext.exif_gps_found,
+            location_source: imageDraftContext.location_source,
+          }
           : result;
 
         setPriorTurnDraft(mergedResult);
@@ -1014,7 +1021,7 @@ export default function CitizenPage() {
             <h1 className="text-lg font-bold text-slate-900">{labels.title}</h1>
             <p className="text-xs text-slate-500">{labels.subtitle}</p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {/* Auto-Speak AI Summary toggle */}
             <button
               type="button"
@@ -1022,11 +1029,10 @@ export default function CitizenPage() {
                 if (speaking) stopSpeaking();
                 setAutoSpeak((v) => !v);
               }}
-              className={`px-2 py-1 rounded text-xs font-medium transition ${
-                autoSpeak
-                  ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
-                  : "bg-slate-100 text-slate-500 hover:bg-slate-200"
-              }`}
+              className={`px-2 py-1 rounded text-xs font-medium transition ${autoSpeak
+                ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
+                : "bg-slate-100 text-slate-500 hover:bg-slate-200"
+                }`}
               title="Automatically speak the AI summary aloud"
             >
               {speaking ? "🔊 Speaking…" : autoSpeak ? "🔊 Voice Summary: ON" : "🔇 Voice Summary: OFF"}
@@ -1037,11 +1043,10 @@ export default function CitizenPage() {
                 <button
                   key={l.code}
                   onClick={() => setLang(l.code)}
-                  className={`px-2 py-1 rounded text-xs font-medium transition ${
-                    lang === l.code
-                      ? "bg-blue-600 text-white"
-                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                  }`}
+                  className={`px-2 py-1 rounded text-xs font-medium transition ${lang === l.code
+                    ? "bg-blue-600 text-white"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    }`}
                 >
                   {l.label}
                 </button>
@@ -1062,11 +1067,10 @@ export default function CitizenPage() {
             <button
               key={tab}
               onClick={() => setActiveTab(tab)}
-              className={`py-2 text-sm font-medium border-b-2 transition ${
-                activeTab === tab
-                  ? "border-blue-500 text-blue-600"
-                  : "border-transparent text-slate-500 hover:text-slate-700"
-              }`}
+              className={`py-2 text-sm font-medium border-b-2 transition ${activeTab === tab
+                ? "border-blue-500 text-blue-600"
+                : "border-transparent text-slate-500 hover:text-slate-700"
+                }`}
             >
               {tab === "chat" ? labels.chat_tab : labels.tracker_tab}
             </button>
@@ -1103,16 +1107,14 @@ export default function CitizenPage() {
               {messages.map((msg, i) => (
                 <div
                   key={i}
-                  className={`flex ${
-                    msg.role === "citizen" ? "justify-end" : "justify-start"
-                  } animate-fade-in`}
+                  className={`flex ${msg.role === "citizen" ? "justify-end" : "justify-start"
+                    } animate-fade-in`}
                 >
                   <div
-                    className={`max-w-[80%] rounded-2xl px-4 py-2.5 text-sm shadow-sm ${
-                      msg.role === "citizen"
-                        ? "bg-blue-600 text-white rounded-br-sm"
-                        : "bg-white border border-slate-200 text-slate-800 rounded-bl-sm"
-                    }`}
+                    className={`max-w-[80%] rounded-2xl px-4 py-2.5 text-sm shadow-sm ${msg.role === "citizen"
+                      ? "bg-blue-600 text-white rounded-br-sm"
+                      : "bg-white border border-slate-200 text-slate-800 rounded-bl-sm"
+                      }`}
                   >
                     {msg.role === "ai" && (
                       <span className="text-xs text-slate-400 block mb-0.5">
@@ -1120,10 +1122,13 @@ export default function CitizenPage() {
                       </span>
                     )}
                     {msg.imageUrl && (
-                      <img
+                      <Image
                         src={msg.imageUrl}
                         alt="Uploaded photo"
-                        className="max-h-40 rounded-lg mb-2 object-cover border border-white/20"
+                        width={400}
+                        height={160}
+                        unoptimized
+                        className="w-auto max-h-40 rounded-lg mb-2 object-cover border border-white/20"
                       />
                     )}
                     {msg.exifBadge && (
@@ -1239,11 +1244,10 @@ export default function CitizenPage() {
               <button
                 onClick={recording ? stopRecording : startRecording}
                 disabled={transcribing}
-                className={`p-2 rounded-xl text-sm font-medium transition ${
-                  recording
-                    ? "bg-red-100 text-red-600 animate-pulse"
-                    : "bg-slate-100 text-slate-600 hover:bg-slate-200 disabled:opacity-50"
-                }`}
+                className={`p-2 rounded-xl text-sm font-medium transition ${recording
+                  ? "bg-red-100 text-red-600 animate-pulse"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200 disabled:opacity-50"
+                  }`}
                 title="Voice input"
               >
                 {recording ? labels.stop : transcribing ? "⏳…" : labels.record}
