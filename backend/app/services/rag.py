@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
@@ -53,14 +54,119 @@ def _extract_known_talukas(db: Session) -> list[str]:
     return sorted(talukas)
 
 
-def resolve_taluka_fuzzy(text: str, known_talukas: list[str], score_cutoff: int = 80) -> Optional[str]:
-    """Match noisy/transliterated taluka names from citizen text using RapidFuzz."""
+_DEVA_INDEPENDENT_VOWELS = {
+    "अ": "a", "आ": "aa", "इ": "i", "ई": "ee", "उ": "u", "ऊ": "oo",
+    "ऋ": "ri", "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au", "अं": "am",
+    "ऑ": "o", "ॲ": "a",
+}
+_DEVA_MATRAS = {
+    "ा": "a", "ि": "i", "ी": "ee", "ु": "u", "ू": "oo",
+    "ृ": "ri", "े": "e", "ै": "ai", "ो": "o", "ौ": "au",
+    "ॉ": "o", "ॅ": "a", "ं": "n", "ँ": "n", "ः": "h",
+}
+_DEVA_CONSONANTS = {
+    "क": "k", "ख": "kh", "ग": "g", "घ": "gh", "ङ": "ng",
+    "च": "ch", "छ": "chh", "ज": "j", "झ": "jh", "ञ": "ny",
+    "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh", "ण": "n",
+    "त": "t", "थ": "th", "द": "d", "ध": "dh", "न": "n",
+    "प": "p", "फ": "ph", "ब": "b", "भ": "bh", "म": "m",
+    "य": "y", "र": "r", "ऱ": "r", "ल": "l", "ळ": "l", "व": "v",
+    "श": "sh", "ष": "sh", "स": "s", "ह": "h",
+    "क़": "q", "ख़": "kh", "ग़": "gh", "ज़": "z", "ड़": "d", "ढ़": "dh", "फ़": "f",
+}
+_VIRAMA = "्"
+_NUKTA = "़"
+_DEVA_RE = re.compile(r"[\u0900-\u097F]")
+_CASE_SUFFIX_RE = re.compile(
+    r"(?:मध्ये|मधून|मधील|येथील|येथे|जवळ|पासून|कडे|तालुका|तहसील|जिल्हा|गावात|गावातील|शहरात|रोडवर|मध्येच|में|से|का|की|के|को|पर|तक|स्थित)$"
+)
+
+
+def _devanagari_to_latin(text: str) -> str:
+    """Lightweight phonetic Devanagari -> Latin transliterator for Marathi/Hindi place names."""
+    if not text or not _DEVA_RE.search(text):
+        return text
+    out: list[str] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        # Handle nukta digraphs if present
+        if i + 1 < n and text[i + 1] == _NUKTA and (ch + _NUKTA) in _DEVA_CONSONANTS:
+            ch = ch + _NUKTA
+            i += 1
+
+        if ch in _DEVA_INDEPENDENT_VOWELS:
+            out.append(_DEVA_INDEPENDENT_VOWELS[ch])
+        elif ch in _DEVA_CONSONANTS:
+            out.append(_DEVA_CONSONANTS[ch])
+            nxt = text[i + 1] if i + 1 < n else ""
+            if nxt == _VIRAMA:
+                i += 1
+            elif nxt in _DEVA_MATRAS:
+                pass
+            else:
+                # Inherent 'a' except word-final consonant schwa deletion
+                is_word_end = (i + 1 >= n) or not _DEVA_RE.match(nxt)
+                if not is_word_end:
+                    out.append("a")
+        elif ch in _DEVA_MATRAS:
+            out.append(_DEVA_MATRAS[ch])
+        elif ch == _VIRAMA or ch == _NUKTA:
+            pass
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def resolve_taluka_fuzzy(text: str, known_talukas: list[str], score_cutoff: int = 76) -> Optional[str]:
+    """Match English, noisy/transliterated, or Devanagari (Hindi/Marathi) taluka names via RapidFuzz."""
     if not text or not known_talukas:
         return None
-    tokens = [tok.strip(".,!?;:\"'()[]") for tok in text.split() if len(tok.strip()) >= 3]
+
+    raw_tokens: list[str] = []
+    for raw_tok in text.split():
+        cleaned = raw_tok.strip(".,!?;:\"'()[]।॥-|/\\")
+        if len(cleaned) < 2:
+            continue
+        stripped = _CASE_SUFFIX_RE.sub("", cleaned).strip()
+        for candidate in (cleaned, stripped):
+            if len(candidate) >= 2:
+                raw_tokens.append(candidate)
+                if _DEVA_RE.search(candidate):
+                    latin = _devanagari_to_latin(candidate)
+                    if len(latin) >= 2:
+                        raw_tokens.append(latin)
+                        # Normalize common Marathi/Hindi vowel/consonant/place-suffix equivalences
+                        raw_tokens.append(latin.replace("v", "w"))
+                        raw_tokens.append(
+                            latin.replace("aa", "a").replace("ee", "i").replace("oo", "u")
+                        )
+                        norm_place = re.sub(r"gaa?v$", "gaon", latin)
+                        raw_tokens.append(norm_place)
+                        raw_tokens.append(norm_place.replace("ay", "ai"))
+
+    # Add 2-word sliding window phrases (for multi-word taluka names)
+    split_words = [w.strip(".,!?;:\"'()[]।॥-|/\\") for w in text.split() if len(w.strip()) >= 2]
+    for idx in range(len(split_words) - 1):
+        phrase = f"{split_words[idx]} {split_words[idx + 1]}"
+        raw_tokens.append(phrase)
+        if _DEVA_RE.search(phrase):
+            raw_tokens.append(_devanagari_to_latin(phrase))
+
+    # Deduplicate preserving order
+    candidates = list(dict.fromkeys(raw_tokens))
+
+    # Exact case-insensitive match first
+    known_lower = {k.lower(): k for k in known_talukas}
+    for tok in candidates:
+        if tok.lower() in known_lower:
+            return known_lower[tok.lower()]
+
     best_match: Optional[str] = None
     best_score = 0.0
-    for tok in tokens:
+    for tok in candidates:
         match = process.extractOne(
             tok,
             known_talukas,

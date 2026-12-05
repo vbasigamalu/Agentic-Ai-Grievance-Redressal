@@ -71,12 +71,25 @@ def _localized_followup(lang: str, missing: list[str], draft_desc: str, category
 def _extract_locality_candidate(text: str, taluka: Optional[str]) -> Optional[str]:
     if not text:
         return None
-    # Match phrases like "near <Place>", "in <Place>", "at <Place>"
+    # Match English phrases like "near <Place>", "in <Place>", "at <Place>"
     m = re.search(r"\b(?:near|in|at|around)\s+([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)?)", text)
     if m:
         candidate = m.group(1).strip()
         if len(candidate) >= 3:
             return candidate
+    # Match Hindi/Marathi locality landmarks (e.g. "शिवाजी नगर", "वझिराबाद चौक", "स्टेशन रोड")
+    deva_m = re.search(
+        r"([\u0900-\u097F]+(?:\s+[\u0900-\u097F]+)?)\s*(?:नगर|चौक|रोड|मार्ग|कॉलनी|कॉलोनी|मोहल्ला|गल्ली|गली|गाव|गाँव|गांव|वार्ड|परिसर|तांडा|बस्ती)",
+        text,
+    )
+    if deva_m:
+        return deva_m.group(0).strip()
+    deva_loc = re.search(
+        r"([\u0900-\u097F]{2,}(?:\s+[\u0900-\u097F]{2,})?)\s+(?:मध्ये|येथे|जवळ|में|पर|स्थित)\b",
+        text,
+    )
+    if deva_loc:
+        return deva_loc.group(1).strip()
     if taluka and f"{taluka} Town".lower() in text.lower():
         return f"{taluka} Town"
     return taluka
@@ -106,12 +119,20 @@ def run_intake_turn(
     if prior_draft and prior_draft.get("raw_input"):
         combined_text = f"{prior_draft['raw_input']} | Citizen follow-up: {message.strip()}"
 
+    prior_missing = list(prior_draft.get("missing_details", [])) if prior_draft else []
+    is_location_followup = bool(
+        prior_draft and "broad_location_taluka" in prior_missing and len(message.strip()) >= 2
+    )
+
     lang_guess = detect_language_heuristic(combined_text, language_hint)
     taluka_hint = (
         resolve_taluka_fuzzy(message, known_talukas)
         or (prior_draft.get("broad_location_taluka") if prior_draft else None)
         or resolve_taluka_fuzzy(combined_text, known_talukas)
     )
+    if not taluka_hint and is_location_followup:
+        # Citizen explicitly replied to the location prompt with an unlisted town/village/area
+        taluka_hint = _extract_locality_candidate(message.strip(), None) or message.strip(".,!?;। ")[:64]
     semantic_candidates = rag.suggest_categories_semantic(db, combined_text, top_k=5)
 
     cat_catalog_lines = "\n".join(
@@ -142,7 +163,7 @@ def run_intake_turn(
         '  "urgency": "LOW" | "MEDIUM" | "HIGH" | "CRITICAL",\n'
         '  "sentiment": "CALM" | "CONCERNED" | "FRUSTRATED" | "URGENT_DISTRESS",\n'
         '  "affected_population_estimate": integer >= 1,\n'
-        '  "ai_summary": "1-sentence AI-generated draft summary",\n'
+        '  "ai_summary": "1-sentence AI-generated draft summary written in the citizen language (Marathi Devanagari for mr, Hindi Devanagari for hi, English for en)",\n'
         '  "missing_details": ["list of missing fields if any"],\n'
         '  "follow_up_question": "question in citizen language if details missing, else confirmation prompt"\n'
         "}\n"
@@ -175,9 +196,14 @@ def run_intake_turn(
         taluka = parsed.broad_location_taluka or taluka_hint
         if taluka and taluka not in known_talukas:
             taluka = resolve_taluka_fuzzy(taluka, known_talukas) or taluka
-        locality = parsed.broad_location_locality or (
-            prior_draft.get("broad_location_locality") if prior_draft else None
-        ) or _extract_locality_candidate(combined_text, taluka)
+        if not taluka and is_location_followup:
+            taluka = taluka_hint
+        locality = (
+            parsed.broad_location_locality
+            or _extract_locality_candidate(message, taluka)
+            or (prior_draft.get("broad_location_locality") if prior_draft else None)
+            or _extract_locality_candidate(combined_text, taluka)
+        )
         missing = list(dict.fromkeys(parsed.missing_details))
         if not taluka and "broad_location_taluka" not in missing:
             missing.append("broad_location_taluka")
@@ -185,6 +211,8 @@ def run_intake_turn(
             missing.remove("broad_location_taluka")
         if locality and "broad_location_locality" in missing:
             missing.remove("broad_location_locality")
+        if is_location_followup and "complaint_details" in missing and len(combined_text) >= 12:
+            missing.remove("complaint_details")
 
         ready = len(missing) == 0 and bool(taluka)
         follow_up = parsed.follow_up_question or _localized_followup(
@@ -222,7 +250,8 @@ def run_intake_turn(
 
     taluka = taluka_hint
     locality = (
-        (prior_draft.get("broad_location_locality") if prior_draft else None)
+        _extract_locality_candidate(message, taluka)
+        or (prior_draft.get("broad_location_locality") if prior_draft else None)
         or _extract_locality_candidate(combined_text, taluka)
     )
     missing: list[str] = []
@@ -241,6 +270,22 @@ def run_intake_turn(
         lang_guess, missing, combined_text, f"{cat.category} - {cat.subcategory}", taluka
     )
 
+    if lang_guess == "mr":
+        localized_summary = (
+            f"[AI-Generated Draft] {cat.category} ({cat.subcategory}) बाबत तक्रार — "
+            f"ठिकाण: {taluka or 'अनिश्चित तालुका'}."
+        )
+    elif lang_guess == "hi":
+        localized_summary = (
+            f"[AI-Generated Draft] {cat.category} ({cat.subcategory}) से संबंधित शिकायत — "
+            f"स्थान: {taluka or 'अनिश्चित तालुका'}."
+        )
+    else:
+        localized_summary = (
+            f"[AI-Generated Draft] Potential {cat.category} ({cat.subcategory}) issue "
+            f"reported in {taluka or 'unspecified taluka'}."
+        )
+
     return {
         "language": lang_guess,
         "raw_input": combined_text,
@@ -254,7 +299,7 @@ def run_intake_turn(
         "urgency": urgency,
         "sentiment": sentiment,
         "affected_population_estimate": 10 if urgency in {"HIGH", "CRITICAL"} else 1,
-        "ai_summary": f"[AI-Generated Draft] Potential {cat.category} ({cat.subcategory}) issue reported in {taluka or 'unspecified taluka'}.",
+        "ai_summary": localized_summary,
         "missing_details": missing,
         "follow_up_question": follow_up,
         "ready_for_confirmation": ready,

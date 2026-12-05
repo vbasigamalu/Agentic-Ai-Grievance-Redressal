@@ -273,3 +273,92 @@ def test_llm_ollama_to_groq_fallback_and_stt_endpoint(agent_client):
         )
         assert ok_res.status_code == 200
         assert ok_res.json()["provider_used"] == "local_faster_whisper"
+
+
+def test_hindi_marathi_devanagari_location_and_no_followup_loop(agent_client):
+    client, _ = agent_client
+
+    # 1. Marathi sentence with Devanagari taluka + locality should resolve immediately
+    mr_res = client.post(
+        "/api/intake/turn",
+        json={"message": "भोकर शिवाजी नगर मध्ये गेल्या तीन दिवसांपासून पाणी येत नाही", "language_hint": "mr"},
+    )
+    assert mr_res.status_code == 200
+    mr_body = mr_res.json()
+    assert mr_body["broad_location_taluka"] == "Bhokar"
+    assert mr_body["ready_for_confirmation"] is True
+
+    # 2. Hindi complaint missing location -> follow-up with Devanagari or unlisted village NEVER loops
+    t1 = client.post(
+        "/api/intake/turn",
+        json={"message": "मेरे इलाके में पानी नहीं आ रहा है", "language_hint": "hi"},
+    )
+    assert t1.status_code == 200
+    b1 = t1.json()
+    assert b1["ready_for_confirmation"] is False
+    assert "broad_location_taluka" in b1["missing_details"]
+
+    # Reply with Devanagari taluka -> resolved immediately
+    t2_known = client.post(
+        "/api/intake/turn",
+        json={"message": "हदगाव", "language_hint": "hi", "prior_draft": b1},
+    )
+    assert t2_known.status_code == 200
+    b2_known = t2_known.json()
+    assert b2_known["broad_location_taluka"] == "Hadgaon"
+    assert b2_known["ready_for_confirmation"] is True
+
+    # Reply with an unlisted Hindi village/mohalla -> accepted on turn 2 without infinite loop
+    t2_unlisted = client.post(
+        "/api/intake/turn",
+        json={"message": "रामपुर मोहल्ला", "language_hint": "hi", "prior_draft": b1},
+    )
+    assert t2_unlisted.status_code == 200
+    b2_unlisted = t2_unlisted.json()
+    assert b2_unlisted["broad_location_taluka"] == "रामपुर मोहल्ला"
+    assert b2_unlisted["ready_for_confirmation"] is True
+
+
+def test_groq_whisper_turbo_primary_and_localized_summary(agent_client):
+    from dataclasses import replace
+    from app.config import settings as real_settings
+    from app.services.stt import transcribe_audio_bytes
+
+    groq_settings = replace(
+        real_settings,
+        groq_api_key="test-groq-key",
+        stt_primary="auto",
+        whisper_mode="groq",
+        groq_stt_model="whisper-large-v3-turbo",
+    )
+    mock_resp = MagicMock()
+    mock_resp.text = "भोकर मध्ये पाणी येत नाही"
+    mock_resp.language = "marathi"
+    mock_client = MagicMock()
+    mock_client.audio.transcriptions.create.return_value = mock_resp
+
+    with (
+        patch("app.services.stt.settings", groq_settings),
+        patch("app.services.stt.OpenAI", return_value=mock_client),
+    ):
+        res = transcribe_audio_bytes(b"fake-webm", filename="voice.webm", language_hint="mr")
+        assert res["provider_used"] == "groq_whisper"
+        assert res["model_used"] == "whisper-large-v3-turbo"
+        assert res["language"] == "mr"
+        assert "भोकर" in res["text"]
+        call_kw = mock_client.audio.transcriptions.create.call_args.kwargs
+        assert call_kw["model"] == "whisper-large-v3-turbo"
+        assert call_kw["language"] == "mr"
+        assert "पाणी" in call_kw["prompt"]
+
+    # Localized Marathi summary check
+    client, _ = agent_client
+    mr_turn = client.post(
+        "/api/intake/turn",
+        json={"message": "भोकर मध्ये पाणी येत नाही", "language_hint": "mr"},
+    )
+    assert mr_turn.status_code == 200
+    assert any("\u0900" <= ch <= "\u097f" for ch in mr_turn.json()["ai_summary"])
+
+
+

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import desc, or_, select
 from sqlalchemy.orm import Session
 
@@ -54,6 +54,7 @@ from app.schemas import (
     RagSearchOut,
     SlaAlertOut,
     SlaScanIn,
+    SpeakIn,
     TranscribeOut,
     WorkOrderCreate,
     WorkOrderOut,
@@ -71,6 +72,7 @@ from app.services.sla_predictor import (
 )
 from app.config import settings
 from app.services.stt import transcribe_audio_bytes
+from app.services.tts import synthesize_summary_speech
 from app.services.vision import analyze_complaint_image
 from app.services.webhook_dispatcher import notify_citizen_status_update
 
@@ -717,6 +719,21 @@ async def transcribe_citizen_voice(
             filename=audio.filename or "recording.webm",
             language_hint=language_hint,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/intake/speak")
+async def speak_ai_summary(payload: SpeakIn) -> Response:
+    """Synthesize natural MP3 speech for the AI summary only (Marathi/Hindi/English)."""
+    try:
+        audio_bytes = await synthesize_summary_speech(
+            payload.text,
+            language=payload.language,
+        )
+        return Response(content=audio_bytes, media_type="audio/mpeg")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:

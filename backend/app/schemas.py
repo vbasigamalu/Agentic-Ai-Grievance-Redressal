@@ -280,6 +280,11 @@ class TranscribeOut(BaseModel):
     model_used: str
 
 
+class SpeakIn(BaseModel):
+    text: str = Field(min_length=2, max_length=1500)
+    language: str = Field(default="en", pattern="^(mr|hi|en)$")
+
+
 class IntakeTurnIn(BaseModel):
     message: str = Field(min_length=2)
     language_hint: Optional[str] = Field(default=None, pattern="^(mr|hi|en)$")

@@ -10,6 +10,7 @@ import {
   confirmResolution,
   disputeResolution,
   transcribeAudio,
+  speakSummary,
   type IntakeDraftOut,
   type AgentProcessOut,
   type GrievanceOut,
@@ -104,10 +105,16 @@ interface ChatMessage {
 function TicketCreatedScreen({
   result,
   labels,
+  onSpeakSummary,
+  speaking,
+  onStopSpeaking,
   onNew,
 }: {
   result: AgentProcessOut;
   labels: Record<string, string>;
+  onSpeakSummary: (text: string, language: string) => void;
+  speaking: boolean;
+  onStopSpeaking: () => void;
   onNew: () => void;
 }) {
   const g = result.grievance;
@@ -167,10 +174,23 @@ function TicketCreatedScreen({
           </div>
           {g.ai_summary && (
             <div className="col-span-2">
-              <span className="text-slate-500 flex items-center gap-1">
-                AI Summary{" "}
-                <Badge color="blue">{labels.ai_label}</Badge>
-              </span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500 flex items-center gap-1">
+                  AI Summary{" "}
+                  <Badge color="blue">{labels.ai_label}</Badge>
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    speaking
+                      ? onStopSpeaking()
+                      : onSpeakSummary(g.ai_summary!, g.language)
+                  }
+                  className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-medium transition"
+                >
+                  {speaking ? "⏹ Stop Voice" : "🔊 Read Summary"}
+                </button>
+              </div>
               <p className="mt-1 text-slate-700 italic">{g.ai_summary}</p>
             </div>
           )}
@@ -258,6 +278,9 @@ function DraftConfirmCard({
   citizenContact,
   onCitizenNameChange,
   onCitizenContactChange,
+  onSpeakSummary,
+  speaking,
+  onStopSpeaking,
   onConfirm,
   onEdit,
   submitting,
@@ -268,13 +291,16 @@ function DraftConfirmCard({
   citizenContact: string;
   onCitizenNameChange: (v: string) => void;
   onCitizenContactChange: (v: string) => void;
+  onSpeakSummary: (text: string, language: string) => void;
+  speaking: boolean;
+  onStopSpeaking: () => void;
   onConfirm: () => void;
   onEdit: () => void;
   submitting: boolean;
 }) {
   return (
     <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 space-y-3 animate-fade-in">
-      <div className="flex items-center gap-2 mb-1">
+      <div className="flex flex-wrap items-center gap-2 mb-1">
         <span className="text-sm font-semibold text-blue-800">
           AI Draft — Please Confirm
         </span>
@@ -282,6 +308,19 @@ function DraftConfirmCard({
         <Badge color={draft.confidence > 0.7 ? "green" : "yellow"}>
           {(draft.confidence * 100).toFixed(0)}% confident
         </Badge>
+        {draft.ai_summary && (
+          <button
+            type="button"
+            onClick={() =>
+              speaking
+                ? onStopSpeaking()
+                : onSpeakSummary(draft.ai_summary, draft.language)
+            }
+            className="ml-auto px-2 py-0.5 rounded bg-white border border-blue-200 text-blue-700 hover:bg-blue-100 text-xs font-medium transition"
+          >
+            {speaking ? "⏹ Stop Voice" : "🔊 Read Summary"}
+          </button>
+        )}
       </div>
       <div className="grid grid-cols-2 gap-2 text-sm">
         <div>
@@ -616,20 +655,78 @@ export default function CitizenPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState<IntakeDraftOut | null>(null);
+  const [priorTurnDraft, setPriorTurnDraft] = useState<IntakeDraftOut | null>(null);
   const [citizenName, setCitizenName] = useState("");
   const [citizenContact, setCitizenContact] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [ticketResult, setTicketResult] = useState<AgentProcessOut | null>(null);
 
-  // Voice recording & image upload
+  // Voice recording, TTS summary playback & image upload
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [autoSpeak, setAutoSpeak] = useState(true);
+  const [speaking, setSpeaking] = useState(false);
   const [imageDraftContext, setImageDraftContext] = useState<IntakeDraftOut | null>(null);
   const mediaRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+
+  const stopSpeaking = useCallback(() => {
+    if (audioPlayerRef.current) {
+      audioPlayerRef.current.pause();
+      audioPlayerRef.current.currentTime = 0;
+      audioPlayerRef.current = null;
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    setSpeaking(false);
+  }, []);
+
+  const playAiSummary = useCallback(
+    async (rawSummary: string, langCode: string) => {
+      const cleanSummary = rawSummary.replace(/^\[AI-Generated[^\]]*\]\s*/i, "").trim();
+      if (!cleanSummary) return;
+
+      stopSpeaking();
+      setSpeaking(true);
+
+      try {
+        const blob = await speakSummary(cleanSummary, langCode);
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        audioPlayerRef.current = audio;
+        audio.onended = () => {
+          URL.revokeObjectURL(url);
+          audioPlayerRef.current = null;
+          setSpeaking(false);
+        };
+        audio.onerror = () => {
+          URL.revokeObjectURL(url);
+          audioPlayerRef.current = null;
+          setSpeaking(false);
+        };
+        await audio.play();
+      } catch {
+        // Automatic browser speechSynthesis fallback when offline or autoplay-restricted
+        if (typeof window !== "undefined" && "speechSynthesis" in window) {
+          const utter = new SpeechSynthesisUtterance(cleanSummary);
+          const speechLang =
+            langCode === "mr" ? "mr-IN" : langCode === "hi" ? "hi-IN" : "en-IN";
+          utter.lang = speechLang;
+          utter.onend = () => setSpeaking(false);
+          utter.onerror = () => setSpeaking(false);
+          window.speechSynthesis.speak(utter);
+        } else {
+          setSpeaking(false);
+        }
+      }
+    },
+    [stopSpeaking]
+  );
 
   const chatEndRef = useRef<HTMLDivElement>(null);
 
@@ -657,7 +754,7 @@ export default function CitizenPage() {
       setDraft(null);
       setLoading(true);
 
-      const basePrior = priorDraft ?? imageDraftContext ?? undefined;
+      const basePrior = priorDraft ?? priorTurnDraft ?? imageDraftContext ?? undefined;
       try {
         const result = await intakeTurn({
           message: text,
@@ -680,10 +777,14 @@ export default function CitizenPage() {
             }
           : result;
 
+        setPriorTurnDraft(mergedResult);
         addMessage("ai", mergedResult.follow_up_question ?? mergedResult.ai_summary);
 
         if (mergedResult.ready_for_confirmation) {
           setDraft(mergedResult);
+          if (autoSpeak && mergedResult.ai_summary) {
+            void playAiSummary(mergedResult.ai_summary, mergedResult.language);
+          }
         }
       } catch (e) {
         setError(String(e));
@@ -691,7 +792,7 @@ export default function CitizenPage() {
         setLoading(false);
       }
     },
-    [lang, imageDraftContext]
+    [lang, priorTurnDraft, imageDraftContext, autoSpeak, playAiSummary]
   );
 
   const handleImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -749,11 +850,15 @@ export default function CitizenPage() {
       };
 
       setImageDraftContext(syntheticDraft);
+      setPriorTurnDraft(syntheticDraft);
       addMessage("ai", res.follow_up_question ?? res.ai_image_assessment, {
         exifBadge,
       });
       if (res.ready_for_confirmation) {
         setDraft(syntheticDraft);
+        if (autoSpeak && res.ai_summary) {
+          void playAiSummary(res.ai_summary, res.language);
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Image analysis failed.");
@@ -789,7 +894,14 @@ export default function CitizenPage() {
       });
       setTicketResult(result);
       setDraft(null);
+      setPriorTurnDraft(null);
       setImageDraftContext(null);
+      if (autoSpeak && result.grievance.ai_summary) {
+        void playAiSummary(
+          result.grievance.ai_summary,
+          result.grievance.language
+        );
+      }
     } catch (e) {
       setError(String(e));
     } finally {
@@ -840,6 +952,12 @@ export default function CitizenPage() {
           const result = await transcribeAudio(blob, lang);
           if (result.text) {
             setInput((prev) => (prev ? `${prev} ${result.text}` : result.text));
+            if (
+              (result.language === "mr" || result.language === "hi") &&
+              lang === "en"
+            ) {
+              setLang(result.language);
+            }
           } else {
             setError(
               "No speech detected in recording. Speak clearly near the mic, or set GROQ_API_KEY + WHISPER_MODE=groq for faster/more accurate Marathi & Hindi STT."
@@ -878,9 +996,11 @@ export default function CitizenPage() {
   };
 
   const handleNew = () => {
+    stopSpeaking();
     setTicketResult(null);
     setMessages([]);
     setDraft(null);
+    setPriorTurnDraft(null);
     setImageDraftContext(null);
     setError(null);
   };
@@ -895,6 +1015,22 @@ export default function CitizenPage() {
             <p className="text-xs text-slate-500">{labels.subtitle}</p>
           </div>
           <div className="flex items-center gap-2">
+            {/* Auto-Speak AI Summary toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                if (speaking) stopSpeaking();
+                setAutoSpeak((v) => !v);
+              }}
+              className={`px-2 py-1 rounded text-xs font-medium transition ${
+                autoSpeak
+                  ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
+                  : "bg-slate-100 text-slate-500 hover:bg-slate-200"
+              }`}
+              title="Automatically speak the AI summary aloud"
+            >
+              {speaking ? "🔊 Speaking…" : autoSpeak ? "🔊 Voice Summary: ON" : "🔇 Voice Summary: OFF"}
+            </button>
             {/* Language selector */}
             <div className="flex gap-1">
               {LANG_OPTIONS.map((l) => (
@@ -945,6 +1081,9 @@ export default function CitizenPage() {
           <TicketCreatedScreen
             result={ticketResult}
             labels={labels}
+            onSpeakSummary={playAiSummary}
+            speaking={speaking}
+            onStopSpeaking={stopSpeaking}
             onNew={handleNew}
           />
         ) : (
@@ -1017,8 +1156,12 @@ export default function CitizenPage() {
                   citizenContact={citizenContact}
                   onCitizenNameChange={setCitizenName}
                   onCitizenContactChange={setCitizenContact}
+                  onSpeakSummary={playAiSummary}
+                  speaking={speaking}
+                  onStopSpeaking={stopSpeaking}
                   onConfirm={handleConfirmSubmit}
                   onEdit={() => {
+                    stopSpeaking();
                     setDraft(null);
                     addMessage(
                       "ai",

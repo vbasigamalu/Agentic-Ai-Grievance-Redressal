@@ -319,6 +319,18 @@ export const transcribeAudio = async (blob: Blob, languageHint?: string) => {
   }>;
 };
 
+export const speakSummary = async (text: string, language: string) => {
+  const res = await fetch(`${BASE}/api/intake/speak`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, language }),
+  });
+  if (!res.ok) {
+    throw new Error(`TTS failed (${res.status})`);
+  }
+  return res.blob();
+};
+
 export const analyzeImage = async (
   file: File,
   caption?: string,

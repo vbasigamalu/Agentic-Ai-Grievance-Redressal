@@ -301,3 +301,27 @@ def test_image_exif_gps_stripping_vision_and_identity_hiding(phase6_client: Test
     assert g["attachment_filename"] == data["attachment_filename"]
 
 
+def test_tts_speak_summary_endpoint_and_voice_selection(phase6_client: TestClient):
+    from unittest.mock import AsyncMock
+    from app.services.tts import sanitize_summary_for_speech, select_voice
+
+    assert sanitize_summary_for_speech("[AI-Generated Draft] Water leak in Bhokar.") == "Water leak in Bhokar."
+    assert select_voice("पाणी पुरवठा बंद आहे.", "mr") == "mr-IN-AarohiNeural"
+    assert select_voice("सड़क पर गड्ढा है।", "hi") == "hi-IN-SwaraNeural"
+    assert select_voice("Water pipe broken in Bhokar.", "mr") == "en-IN-NeerjaNeural"
+
+    with patch(
+        "app.api.routes.synthesize_summary_speech",
+        new=AsyncMock(return_value=b"ID3-FAKE-MP3-BYTES"),
+    ) as mock_synth:
+        resp = phase6_client.post(
+            "/api/intake/speak",
+            json={"text": "[AI-Generated Draft] Water pipe broken in Bhokar.", "language": "en"},
+        )
+        assert resp.status_code == 200
+        assert resp.headers["content-type"] == "audio/mpeg"
+        assert resp.content == b"ID3-FAKE-MP3-BYTES"
+        mock_synth.assert_awaited_once()
+
+
+

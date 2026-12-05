@@ -55,10 +55,12 @@ class Settings:
     openai_api_key: str = os.getenv("OPENAI_API_KEY", "")
     openai_model: str = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
 
-    # Voice / Whisper STT settings
-    whisper_mode: str = os.getenv("WHISPER_MODE", "local")
+    # Voice / Speech-to-Text & TTS settings
+    stt_primary: str = os.getenv("STT_PRIMARY", "auto")  # auto (groq -> local) | groq | local
+    whisper_mode: str = os.getenv("WHISPER_MODE", "groq")
     whisper_local_model: str = os.getenv("WHISPER_LOCAL_MODEL", "small")
     groq_stt_model: str = os.getenv("GROQ_STT_MODEL", "whisper-large-v3-turbo")
+    tts_mode: str = os.getenv("TTS_MODE", "edge")  # edge (free neural TTS)
 
     # Policy & Agent Thresholds
     policy_confidence_threshold: float = float(

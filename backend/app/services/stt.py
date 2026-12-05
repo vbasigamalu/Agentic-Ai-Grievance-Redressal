@@ -1,4 +1,4 @@
-"""Voice-to-Text service: local faster-whisper with Groq whisper-large-v3-turbo fallback."""
+"""Voice-to-Text service: Groq whisper-large-v3-turbo (primary) -> local faster-whisper fallback."""
 
 from __future__ import annotations
 
@@ -68,6 +68,34 @@ def _decode_audio_to_float32(file_path: str, sampling_rate: int = 16000) -> np.n
     return audio_f32
 
 
+_PROMPT_BY_LANG = {
+    "mr": "नागरिक तक्रार, पाणी पुरवठा, रस्ता, खड्डे, वीज, कचरा, गटार, तालुका, गाव.",
+    "hi": "नागरिक शिकायत, पानी की समस्या, सड़क, गड्ढे, बिजली, कचरा, नाली, तालुका, मोहल्ला।",
+    "en": "Civic grievance complaint in Marathi, Hindi, or English. नागरिक तक्रार, शिकायत.",
+}
+
+
+def _resolve_stt_modes() -> list[str]:
+    primary = settings.stt_primary.strip().lower()
+    whisper_mode = settings.whisper_mode.strip().lower()
+    modes: list[str] = []
+
+    if primary in {"groq", "local"}:
+        modes.append(primary)
+    elif primary == "auto":
+        # Prefer free Groq whisper-large-v3-turbo when GROQ_API_KEY is configured, else local faster-whisper
+        if settings.groq_api_key.strip():
+            modes.append("groq")
+
+    if whisper_mode in {"groq", "local"} and whisper_mode not in modes:
+        modes.append(whisper_mode)
+
+    for fallback in ("groq", "local"):
+        if fallback not in modes:
+            modes.append(fallback)
+    return modes
+
+
 def transcribe_audio_bytes(
     audio_bytes: bytes,
     *,
@@ -76,7 +104,7 @@ def transcribe_audio_bytes(
 ) -> dict[str, Any]:
     """
     Transcribe spoken citizen complaint (Marathi/Hindi/English).
-    Tries local faster-whisper when WHISPER_MODE=local, then Groq whisper-large-v3-turbo fallback.
+    Order: Groq whisper-large-v3-turbo (when configured) -> local faster-whisper fallback.
     """
     if not audio_bytes:
         raise ValueError("Empty audio payload provided")
@@ -85,11 +113,7 @@ def transcribe_audio_bytes(
     suffix = Path(filename).suffix or ".webm"
 
     errors: list[str] = []
-    primary_mode = settings.whisper_mode.strip().lower()
-    modes = [primary_mode]
-    for fallback_mode in ("local", "groq"):
-        if fallback_mode not in modes:
-            modes.append(fallback_mode)
+    modes = _resolve_stt_modes()
 
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         tmp.write(audio_bytes)
@@ -108,10 +132,12 @@ def transcribe_audio_bytes(
                             "model_used": settings.whisper_local_model,
                         }
 
+                    prompt_hint = _PROMPT_BY_LANG.get(lang or "en", _PROMPT_BY_LANG["en"])
                     model = _load_local_whisper(settings.whisper_local_model)
                     segments, info = model.transcribe(
                         audio_np,
-                        language=lang,
+                        language=lang if lang in {"mr", "hi"} else None,
+                        initial_prompt=prompt_hint,
                         beam_size=3,
                         condition_on_previous_text=False,
                         vad_filter=True,
@@ -122,7 +148,8 @@ def transcribe_audio_bytes(
                     if not transcript:
                         segments, info = model.transcribe(
                             audio_np,
-                            language=lang,
+                            language=lang if lang in {"mr", "hi"} else None,
+                            initial_prompt=prompt_hint,
                             beam_size=3,
                             condition_on_previous_text=False,
                             vad_filter=False,
@@ -148,17 +175,27 @@ def transcribe_audio_bytes(
                         api_key=settings.groq_api_key,
                         timeout=float(settings.llm_timeout_seconds),
                     )
+                    prompt_hint = _PROMPT_BY_LANG.get(lang or "en", _PROMPT_BY_LANG["en"])
                     with open(tmp_path, "rb") as audio_file:
-                        resp = client.audio.transcriptions.create(
-                            model=settings.groq_stt_model,
-                            file=audio_file,
-                            language=lang,
+                        groq_kwargs: dict[str, Any] = {
+                            "model": settings.groq_stt_model,
+                            "file": audio_file,
+                            "prompt": prompt_hint,
+                            "response_format": "verbose_json",
+                        }
+                        if lang in {"mr", "hi"}:
+                            groq_kwargs["language"] = lang
+                        resp = client.audio.transcriptions.create(**groq_kwargs)
+                    transcript = (getattr(resp, "text", None) or "").strip()
+                    detected_lang = getattr(resp, "language", None) or lang or "en"
+                    if detected_lang not in SUPPORTED_LANGUAGES:
+                        detected_lang = {"marathi": "mr", "hindi": "hi", "english": "en"}.get(
+                            str(detected_lang).lower(), lang or "en"
                         )
-                    transcript = (resp.text or "").strip()
                     if transcript:
                         return {
                             "text": transcript,
-                            "language": lang or "auto",
+                            "language": detected_lang,
                             "provider_used": "groq_whisper",
                             "model_used": settings.groq_stt_model,
                         }
