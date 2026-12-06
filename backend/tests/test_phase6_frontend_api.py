@@ -202,7 +202,58 @@ def test_status_update_dispatches_email_webhook_and_preserves_masking(phase6_cli
         assert sent["event_type"] == "STATUS_UPDATED"
         assert sent["is_simulated"] is False
         assert "In Progress" in sent["subject"]
+        assert sent["body"].startswith("Dear Anita Kulkarni,")
+        assert "Warm regards,\nCivic Grievance Redressal Desk" in sent["body"]
         assert "Line crew dispatched." in sent["body"]
+
+        from app.services.webhook_dispatcher import format_citizen_email
+
+        redacted_body = format_citizen_email(
+            reference_number="GRV-SECRET-1",
+            event_type="GRIEVANCE_CREATED",
+            status="Pending Human Review",
+            citizen_name="Secret Whistleblower",
+            is_identity_hiding=True,
+        )
+        assert redacted_body.startswith("Dear Citizen,")
+        assert "Secret Whistleblower" not in redacted_body
+
+        # 3. Sensitive + identity_hiding complaint (C017) with real citizen email still sends
+        # a private receipt directly to citizen while keeping DB/API fields & locality redacted
+        mock_post.reset_mock()
+        sens_create = phase6_client.post(
+            "/api/agents/process",
+            json={
+                "raw_input": "Women safety harassment concern near Malegaon Road, Nanded.",
+                "language": "en",
+                "category_id": "C017",
+                "normalized_description": "Women safety harassment concern near Malegaon Road.",
+                "confidence": 0.95,
+                "broad_location_taluka": "Nanded",
+                "broad_location_locality": "Malegaon Road",
+                "citizen_name": "Priya Protected",
+                "citizen_contact": "priya.private@example.com",
+                "urgency": "CRITICAL",
+                "affected_population_estimate": 1,
+                "citizen_confirmed": True,
+            },
+        )
+        assert sens_create.status_code == 201, sens_create.text
+        sg = sens_create.json()["grievance"]
+        assert sg["is_identity_hiding"] is True
+        assert sg["citizen_name_masked"] == "[REDACTED_IDENTITY_HIDING_POLICY]"
+        assert sg["citizen_contact_masked"] == "[REDACTED_IDENTITY_HIDING_POLICY]"
+        assert "citizen_contact_delivery" not in sg
+
+        mock_post.assert_called_once()
+        sens_sent = mock_post.call_args.kwargs["json"]
+        assert sens_sent["to"] == "priya.private@example.com"
+        assert sens_sent["citizen_self_receipt"] is True
+        assert sens_sent["is_simulated"] is False
+        assert sens_sent["is_identity_hiding"] is True
+        assert sens_sent["body"].startswith("Dear Citizen,")
+        assert "Priya Protected" not in sens_sent["body"]
+        assert sens_sent["extra"]["locality"] == "[REDACTED]"
 
 
 def _make_jpeg_with_gps(lat_deg: int = 19, lat_min: int = 8, lat_sec: float = 17.88,

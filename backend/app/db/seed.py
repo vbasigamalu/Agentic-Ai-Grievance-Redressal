@@ -16,7 +16,55 @@ from app.db.models import (
     DepartmentDirectory,
     GrievanceCategoryMaster,
     MockGrievanceHistory,
+    User,
 )
+from app.services.auth import hash_password
+
+DEFAULT_DEMO_USERS = [
+    {
+        "name": "District Supervisor Officer",
+        "email": "officer@civic.gov.in",
+        "password": "Officer@123",
+        "role": "officer",
+        "department_id": None,
+    },
+    {
+        "name": "Water Supply Duty Officer",
+        "email": "water.officer@civic.gov.in",
+        "password": "Officer@123",
+        "role": "officer",
+        "department_id": "D002",
+    },
+    {
+        "name": "Demo Citizen",
+        "email": "citizen@civic.gov.in",
+        "password": "Citizen@123",
+        "role": "citizen",
+        "department_id": None,
+    },
+]
+
+
+def seed_default_users(db: Session) -> int:
+    """Idempotently seed default officer and demo citizen accounts."""
+    created = 0
+    for spec in DEFAULT_DEMO_USERS:
+        existing = db.scalar(select(User).where(User.email == spec["email"]))
+        if existing is None:
+            db.add(
+                User(
+                    name=spec["name"],
+                    email=spec["email"],
+                    password_hash=hash_password(spec["password"]),
+                    role=spec["role"],
+                    department_id=spec["department_id"],
+                    is_active=True,
+                )
+            )
+            created += 1
+    if created:
+        db.commit()
+    return created
 
 DEPT_REQUIRED_COLS = {
     "department_id",
@@ -160,6 +208,7 @@ def seed_database(
     existing_hist = db.scalar(select(func.count()).select_from(MockGrievanceHistory)) or 0
 
     if existing_depts == len(dept_rows) and existing_cats == len(cat_rows) and existing_hist == len(hist_rows):
+        seed_default_users(db)
         return {
             "departments_seeded": existing_depts,
             "categories_seeded": existing_cats,
@@ -241,6 +290,7 @@ def seed_database(
         )
 
     db.commit()
+    seed_default_users(db)
     return {
         "departments_seeded": len(dept_rows),
         "categories_seeded": len(cat_rows),

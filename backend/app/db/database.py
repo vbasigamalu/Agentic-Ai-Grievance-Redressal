@@ -39,10 +39,18 @@ def init_db() -> None:
 
     Base.metadata.create_all(bind=engine)
     inspector = inspect(engine)
-    if "grievances" in inspector.get_table_names():
+    table_names = set(inspector.get_table_names())
+    if "users" in table_names:
+        user_cols = {c["name"] for c in inspector.get_columns("users")}
+        if "google_sub" in user_cols or "password_hash" not in user_cols:
+            with engine.begin() as conn:
+                conn.execute(text("DROP TABLE users"))
+            models.User.__table__.create(bind=engine)
+    if "grievances" in table_names:
         cols = {c["name"] for c in inspector.get_columns("grievances")}
         migrations = {
             "citizen_contact_delivery": "VARCHAR(256)",
+            "citizen_user_id": "INTEGER",
             "attachment_filename": "VARCHAR(256)",
             "ai_image_assessment": "TEXT",
             "image_gps_lat": "FLOAT",

@@ -46,20 +46,70 @@ def detect_language_heuristic(text: str, hint: Optional[str] = None) -> Literal[
     return "en"
 
 
+_PERSONAL_ASK_RE = re.compile(
+    r"\b(identity|identifying|full name|your name|person involved|shop owner|perpetrator|suspect|witness|phone|mobile|contact|email|aadhaar|pan)\b|नाव|ओळख|मोबाईल|पहचान|नाम",
+    flags=re.IGNORECASE,
+)
+_PLACEHOLDER_LOCS = {"", "null", "none", "unknown", "unspecified", "n/a", "na", "missing"}
+_GENERIC_FILLER_WORDS = {
+    "there", "is", "are", "was", "were", "a", "an", "the", "in", "at", "on", "to",
+    "near", "from", "for", "of", "by", "with", "and", "or", "my", "our", "your",
+    "this", "that", "here", "me", "us", "i", "we", "please", "kindly", "help",
+    "problem", "problems", "issue", "issues", "complaint", "complaints", "grievance",
+    "something", "happened", "facing", "have", "having", "got", "need", "area",
+    "city", "town", "village", "taluka", "locality", "mohalla", "ward", "road",
+    "समस्या", "तक्रार", "शिकायत", "मदत", "मदद", "आहे", "नाही", "येथे", "मध्ये",
+    "माझ्या", "माझा", "आमच्या", "कृपया", "है", "हैं", "में", "पर", "मेरा", "हमारा",
+    "कुछ", "हुआ", "हुई", "तालुका", "मोहल्ला", "गांव", "गाँव",
+}
+
+
+def _has_concrete_issue(text: str, taluka: Optional[str], locality: Optional[str]) -> bool:
+    """Return True if the text contains at least one concrete problem word beyond location & filler."""
+    cleaned = text.lower()
+    if taluka:
+        # Strip "<preposition> <locality>, <taluka>" so lowercase place names before taluka aren't mistaken for an issue
+        cleaned = re.sub(
+            rf"\b(?:in|at|near|around)\s+[a-z\u0900-\u097f]{{2,}}(?:\s+[a-z\u0900-\u097f]{{2,}})?(?:\s*,\s*|\s+){re.escape(taluka.lower())}\b",
+            " ",
+            cleaned,
+        )
+    for loc in (taluka, locality):
+        if loc:
+            cleaned = cleaned.replace(loc.lower(), " ")
+    tokens = re.findall(r"[a-z0-9\u0900-\u097f]{2,}", cleaned)
+    meaningful = [t for t in tokens if t not in _GENERIC_FILLER_WORDS and not t.isdigit()]
+    return len(meaningful) >= 1
+
+
+def _clean_optional_str(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    cleaned = value.strip()
+    return None if cleaned.lower() in _PLACEHOLDER_LOCS else cleaned
+
+
 def _localized_followup(lang: str, missing: list[str], draft_desc: str, category_name: str, taluka: Optional[str]) -> str:
     if missing:
         need_loc = "broad_location_taluka" in missing or "broad_location_locality" in missing
+        need_issue = "complaint_details" in missing
         if lang == "mr":
+            if need_loc and need_issue:
+                return "कृपया तुमची नेमकी समस्या आणि तालुका व परिसर/गावाचे नाव सांगा जेणेकरून तक्रार योग्य विभागाकडे पाठवता येईल."
             if need_loc:
                 return "कृपया तुमचा तालुका आणि परिसर/गावाचे नाव सांगा जेणेकरून तक्रार योग्य विभागाकडे पाठवता येईल."
-            return "कृपया समस्येबद्दल थोडी अधिक माहिती द्या."
+            return "कृपया नेमकी कोणती समस्या आहे ते थोडे सविस्तर सांगा."
         if lang == "hi":
+            if need_loc and need_issue:
+                return "कृपया अपनी समस्या का विवरण और अपना तालुका तथा मोहल्ला/गांव का नाम बताएं ताकि शिकायत सही विभाग को भेजी जा सके।"
             if need_loc:
                 return "कृपया अपना तालुका और मोहल्ला/गांव का नाम बताएं ताकि शिकायत सही विभाग को भेजी जा सके।"
-            return "कृपया समस्या के बारे में थोड़ा और विवरण दें।"
+            return "कृपया समस्या के बारे में थोड़ा और स्पष्ट विवरण दें।"
+        if need_loc and need_issue:
+            return "Please describe the civic issue you are facing along with your taluka and locality/town so we can route it to the right department."
         if need_loc:
             return "Please share your taluka and locality/town so we can route this grievance to the right department."
-        return "Please provide a bit more detail about the issue."
+        return "Please describe the actual issue or problem you are facing so we can route this grievance properly."
 
     if lang == "mr":
         return f"तयार मसुदा: {category_name} ({taluka}). सबमिट करण्यासाठी कृपया पुष्टी (Confirm) करा."
@@ -164,7 +214,7 @@ def run_intake_turn(
         '  "sentiment": "CALM" | "CONCERNED" | "FRUSTRATED" | "URGENT_DISTRESS",\n'
         '  "affected_population_estimate": integer >= 1,\n'
         '  "ai_summary": "1-sentence AI-generated draft summary written in the citizen language (Marathi Devanagari for mr, Hindi Devanagari for hi, English for en)",\n'
-        '  "missing_details": ["list of missing fields if any"],\n'
+        '  "missing_details": ["ONLY broad_location_taluka and/or complaint_details if truly missing, else []"],\n'
         '  "follow_up_question": "question in citizen language if details missing, else confirmation prompt"\n'
         "}\n"
         f"Allowed talukas: {', '.join(known_talukas)}\n"
@@ -172,6 +222,10 @@ def run_intake_turn(
         "Rules:\n"
         "- Never invent a category_id outside the Category Master list above.\n"
         "- Never reject or dismiss a grievance, determine legal liability/fault, or fabricate facts not stated by the citizen.\n"
+        "- ONLY include 'broad_location_taluka' (when taluka is missing) or 'complaint_details' (when the actual problem/issue is missing or too vague, e.g. 'there is a problem in Nanded') in missing_details.\n"
+        "- If the citizen only states a location or generic phrase like 'there is a problem/issue' without naming WHAT went wrong (water, road, electricity, safety, waste, etc.), you MUST include 'complaint_details' in missing_details.\n"
+        "- NEVER ask for personal information (citizen name, phone, email, ID) or suspect/perpetrator identities, witness names, or exact clock time; officers collect those after filing if needed.\n"
+        "- As soon as both a concrete issue and taluka are clear, set missing_details=[] so the citizen can review and confirm right away.\n"
         "- If taluka is not stated in the complaint or prior draft, set broad_location_taluka=null and include 'broad_location_taluka' in missing_details.\n"
         "- Reply with JSON only."
     )
@@ -193,30 +247,61 @@ def run_intake_turn(
 
     if parsed is not None and parsed.category_id in cat_by_id:
         cat = cat_by_id[parsed.category_id]
-        taluka = parsed.broad_location_taluka or taluka_hint
+        taluka = _clean_optional_str(parsed.broad_location_taluka) or taluka_hint
         if taluka and taluka not in known_talukas:
             taluka = resolve_taluka_fuzzy(taluka, known_talukas) or taluka
         if not taluka and is_location_followup:
             taluka = taluka_hint
         locality = (
-            parsed.broad_location_locality
+            _clean_optional_str(parsed.broad_location_locality)
             or _extract_locality_candidate(message, taluka)
             or (prior_draft.get("broad_location_locality") if prior_draft else None)
             or _extract_locality_candidate(combined_text, taluka)
         )
-        missing = list(dict.fromkeys(parsed.missing_details))
+        # Only gate on core intake fields (taluka + actual complaint details); never ask personal/identity info
+        allowed_missing = {"broad_location_taluka", "complaint_details"}
+        missing = [m for m in dict.fromkeys(parsed.missing_details) if m in allowed_missing]
         if not taluka and "broad_location_taluka" not in missing:
             missing.append("broad_location_taluka")
         if taluka and "broad_location_taluka" in missing:
             missing.remove("broad_location_taluka")
-        if locality and "broad_location_locality" in missing:
-            missing.remove("broad_location_locality")
-        if is_location_followup and "complaint_details" in missing and len(combined_text) >= 12:
+
+        # Keep genuine complaint_details follow-ups unless the citizen only needed to supply location after describing an issue
+        prior_had_issue = bool(
+            prior_draft
+            and "complaint_details" not in list(prior_draft.get("missing_details", []))
+            and len(str(prior_draft.get("raw_input", "")).strip()) >= 10
+        )
+        if "complaint_details" in missing and is_location_followup and prior_had_issue:
             missing.remove("complaint_details")
+        if (
+            len(combined_text.strip()) < 10
+            or not _has_concrete_issue(combined_text, taluka, locality)
+        ) and "complaint_details" not in missing:
+            missing.append("complaint_details")
 
         ready = len(missing) == 0 and bool(taluka)
-        follow_up = parsed.follow_up_question or _localized_followup(
-            parsed.language, missing, parsed.normalized_description, f"{cat.category} - {cat.subcategory}", taluka
+        llm_q = (parsed.follow_up_question or "").strip()
+        safe_llm_q = llm_q if (llm_q and not _PERSONAL_ASK_RE.search(llm_q)) else ""
+        follow_up = (
+            _localized_followup(
+                parsed.language,
+                [],
+                parsed.normalized_description,
+                f"{cat.category} - {cat.subcategory}",
+                taluka,
+            )
+            if ready
+            else (
+                safe_llm_q
+                or _localized_followup(
+                    parsed.language,
+                    missing,
+                    parsed.normalized_description,
+                    f"{cat.category} - {cat.subcategory}",
+                    taluka,
+                )
+            )
         )
         return {
             "language": parsed.language,
@@ -257,7 +342,10 @@ def run_intake_turn(
     missing: list[str] = []
     if not taluka:
         missing.append("broad_location_taluka")
-    if len(combined_text.strip()) < 10:
+    if (
+        len(combined_text.strip()) < 10
+        or not _has_concrete_issue(combined_text, taluka, locality)
+    ):
         missing.append("complaint_details")
 
     ready = len(missing) == 0 and bool(taluka)

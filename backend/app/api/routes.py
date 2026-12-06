@@ -24,6 +24,7 @@ from app.db.models import (
     MockGrievanceHistory,
     NotificationLog,
     SlaAlert,
+    User,
     WebhookDelivery,
     WorkOrder,
 )
@@ -32,6 +33,10 @@ from app.schemas import (
     AgentProcessOut,
     AlertAckIn,
     AuditLogOut,
+    AuthLoginIn,
+    AuthRegisterIn,
+    AuthTokenOut,
+    AuthUserOut,
     CategoryOut,
     ConfirmResolutionIn,
     DepartmentOut,
@@ -63,6 +68,14 @@ from app.schemas import (
 from app.agents.graph import run_grievance_graph
 from app.agents.intake_agent import run_intake_turn
 from app.services.audit import AI_ACTOR, log_audit_event
+from app.services.auth import (
+    create_access_token,
+    get_current_user,
+    get_portal_user,
+    hash_password,
+    require_officer,
+    verify_password,
+)
 from app.services.observability import tracer
 from app.services.priority import compute_holistic_priority
 from app.services.rag import RagService
@@ -77,6 +90,63 @@ from app.services.vision import analyze_complaint_image
 from app.services.webhook_dispatcher import notify_citizen_status_update
 
 router = APIRouter(prefix="/api", tags=["grievance-backend"])
+
+
+# ── Authentication (Email + bcrypt password + JWT) ────────────────────
+@router.post("/auth/register", response_model=AuthTokenOut, status_code=201)
+def register_citizen(
+    payload: AuthRegisterIn,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Register a citizen account with email + bcrypt password."""
+    clean_email = payload.email.strip().lower()
+    if "@" not in clean_email or "." not in clean_email.split("@", 1)[-1]:
+        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+    if db.scalar(select(User).where(User.email == clean_email)):
+        raise HTTPException(status_code=409, detail="An account with this email already exists.")
+
+    try:
+        pw_hash = hash_password(payload.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    user = User(
+        name=payload.name.strip(),
+        email=clean_email,
+        password_hash=pw_hash,
+        role="citizen",
+        department_id=None,
+        is_active=True,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    token = create_access_token(user)
+    return {"access_token": token, "token_type": "bearer", "user": user}
+
+
+@router.post("/auth/login", response_model=AuthTokenOut)
+def login_with_email_password(
+    payload: AuthLoginIn,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Authenticate a citizen or officer using email and bcrypt password."""
+    clean_email = payload.email.strip().lower()
+    user = db.scalar(select(User).where(User.email == clean_email))
+    if not user or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="Account is disabled.")
+    token = create_access_token(user)
+    return {"access_token": token, "token_type": "bearer", "user": user}
+
+
+@router.get("/auth/me", response_model=AuthUserOut)
+def get_authenticated_profile(
+    current_user: User = Depends(get_current_user),
+) -> User:
+    """Return the authenticated citizen or officer profile for the current JWT."""
+    return current_user
 
 
 def _next_reference_number(db: Session) -> str:
@@ -150,6 +220,7 @@ def query_history(
 def create_grievance(
     payload: GrievanceCreate,
     db: Session = Depends(get_db),
+    portal_user: Optional[User] = Depends(get_portal_user),
 ) -> Grievance:
     category = db.scalar(
         select(GrievanceCategoryMaster).where(
@@ -169,13 +240,15 @@ def create_grievance(
     urgency = payload.urgency or category.default_priority
     initial_status = "Pending Human Review" if category.sensitive else "Submitted"
 
+    resolved_name = payload.citizen_name or (portal_user.name if portal_user else None)
+    resolved_contact = payload.citizen_contact or (portal_user.email if portal_user else None)
     masked_name = (
         "[REDACTED_IDENTITY_HIDING_POLICY]"
         if category.identity_hiding
-        else payload.citizen_name
+        else resolved_name
     )
-    masked_contact = mask_contact(payload.citizen_contact, category.identity_hiding)
-    delivery_contact = None if category.identity_hiding else (payload.citizen_contact or None)
+    masked_contact = mask_contact(resolved_contact, category.identity_hiding)
+    delivery_contact = (resolved_contact or "").strip() or None
 
     grievance = Grievance(
         reference_number=ref_no,
@@ -192,6 +265,7 @@ def create_grievance(
         citizen_name_masked=masked_name,
         citizen_contact_masked=masked_contact,
         citizen_contact_delivery=delivery_contact,
+        citizen_user_id=portal_user.id if portal_user else None,
         urgency=urgency,
         affected_population_estimate=payload.affected_population_estimate,
         priority_score=50.0,
@@ -223,17 +297,29 @@ def create_grievance(
         db,
         grievance,
         subject=f"[{ref_no}] Complaint Registered ({initial_status})",
-        body=(
-            f"Your complaint {ref_no} has been registered.\n"
-            f"Status: {initial_status}\n"
-            f"Department: {category.responsible_department}\n"
-            f"SLA: {category.sla_days} day(s)."
-        ),
         event_type="GRIEVANCE_CREATED",
+        department_name=category.responsible_department,
+        category_label=f"{category.category} - {category.subcategory}",
     )
     db.commit()
     db.refresh(grievance)
     return grievance
+
+
+@router.get("/grievances/my", response_model=list[GrievanceOut])
+def list_my_grievances(
+    limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[Grievance]:
+    """List grievances filed by the currently signed-in citizen."""
+    stmt = (
+        select(Grievance)
+        .where(Grievance.citizen_user_id == current_user.id)
+        .order_by(desc(Grievance.created_at))
+        .limit(limit)
+    )
+    return list(db.scalars(stmt).all())
 
 
 @router.get("/grievances", response_model=list[GrievanceOut])
@@ -246,6 +332,7 @@ def list_grievances(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
+    _officer: Optional[User] = Depends(require_officer),
 ) -> list[Grievance]:
     stmt = select(Grievance)
     if status:
@@ -263,7 +350,11 @@ def list_grievances(
 
 
 @router.get("/grievances/{ref_no}", response_model=GrievanceOut)
-def get_grievance(ref_no: str, db: Session = Depends(get_db)) -> Grievance:
+def get_grievance(
+    ref_no: str,
+    db: Session = Depends(get_db),
+    _portal_user: Optional[User] = Depends(get_portal_user),
+) -> Grievance:
     return _get_grievance_or_404(db, ref_no)
 
 
@@ -272,6 +363,7 @@ def assign_grievance(
     ref_no: str,
     payload: GrievanceAssignIn,
     db: Session = Depends(get_db),
+    _officer: Optional[User] = Depends(require_officer),
 ) -> Grievance:
     grievance = _get_grievance_or_404(db, ref_no)
     dept = db.scalar(
@@ -305,14 +397,10 @@ def assign_grievance(
         db,
         grievance,
         subject=f"[{ref_no}] Assigned to {dept.department_name}",
-        body=(
-            f"Update for complaint {ref_no}:\n"
-            f"Status: {grievance.status}\n"
-            f"Assigned Department: {dept.department_name}\n"
-            f"Assignee: {payload.assignee}\n"
-            f"Note: {payload.reasoning}"
-        ),
         event_type="GRIEVANCE_ASSIGNED",
+        department_name=dept.department_name,
+        assignee=payload.assignee,
+        note=payload.reasoning,
     )
     db.commit()
     db.refresh(grievance)
@@ -324,6 +412,7 @@ def update_grievance_status(
     ref_no: str,
     payload: GrievanceStatusIn,
     db: Session = Depends(get_db),
+    _officer: Optional[User] = Depends(require_officer),
 ) -> Grievance:
     grievance = _get_grievance_or_404(db, ref_no)
 
@@ -357,25 +446,15 @@ def update_grievance_status(
         affected_record=ref_no,
         reasoning=f"Status changed {prev_status} -> {payload.status}. {payload.reasoning}",
     )
-    resolution_note = (
-        f"\nResolution Notes: {grievance.resolution_text}"
-        if grievance.resolution_text
-        else ""
-    )
     notify_citizen_status_update(
         db,
         grievance,
         subject=f"[{ref_no}] Status Updated: {payload.status}",
-        body=(
-            f"Your complaint {ref_no} has a new status update.\n"
-            f"Previous Status: {prev_status}\n"
-            f"Current Status: {payload.status}\n"
-            f"Updated By: {payload.actor}\n"
-            f"Details: {payload.reasoning}"
-            f"{resolution_note}"
-        ),
         event_type="STATUS_UPDATED",
-        extra={"previous_status": prev_status, "new_status": payload.status},
+        previous_status=prev_status,
+        note=payload.reasoning,
+        resolution_text=grievance.resolution_text,
+        extra={"previous_status": prev_status, "new_status": payload.status, "updated_by": payload.actor},
     )
     db.commit()
     db.refresh(grievance)
@@ -422,11 +501,9 @@ def _execute_reopen(db: Session, grievance: Grievance, *, reason: str, actor: st
         db,
         grievance,
         subject=f"[{grievance.reference_number}] Reopened for Human Review",
-        body=(
-            f"Your dispute for {grievance.reference_number} was received and the ticket "
-            f"has been reopened (status=Disputed). Reason: {reason}"
-        ),
         event_type="GRIEVANCE_DISPUTED",
+        previous_status=prev_status,
+        note=reason,
     )
     log_audit_event(
         db,
@@ -451,6 +528,7 @@ def reopen_grievance(
     ref_no: str,
     payload: GrievanceReopenIn,
     db: Session = Depends(get_db),
+    _portal_user: Optional[User] = Depends(get_portal_user),
 ) -> Grievance:
     grievance = _get_grievance_or_404(db, ref_no)
     return _execute_reopen(db, grievance, reason=payload.reason, actor=payload.actor)
@@ -461,6 +539,7 @@ def dispute_grievance_resolution(
     ref_no: str,
     payload: GrievanceReopenIn,
     db: Session = Depends(get_db),
+    _portal_user: Optional[User] = Depends(get_portal_user),
 ) -> Grievance:
     """Citizen disputes a resolution, automatically reopening the grievance for human review."""
     grievance = _get_grievance_or_404(db, ref_no)
@@ -472,6 +551,7 @@ def confirm_grievance_resolution(
     ref_no: str,
     payload: ConfirmResolutionIn,
     db: Session = Depends(get_db),
+    _portal_user: Optional[User] = Depends(get_portal_user),
 ) -> Grievance:
     """Citizen confirms satisfaction with a resolved/auto-resolved grievance."""
     grievance = _get_grievance_or_404(db, ref_no)
@@ -494,12 +574,9 @@ def confirm_grievance_resolution(
         db,
         grievance,
         subject=f"[{ref_no}] Complaint Closed (Resolution Confirmed)",
-        body=(
-            f"Thank you for confirming resolution of complaint {ref_no}.\n"
-            f"Status: Closed\n"
-            f"Feedback recorded: {payload.feedback}"
-        ),
         event_type="GRIEVANCE_CLOSED",
+        previous_status=prev_status,
+        note=f"Citizen feedback recorded: {payload.feedback}" if payload.feedback else None,
     )
     db.commit()
     db.refresh(grievance)
@@ -510,6 +587,7 @@ def confirm_grievance_resolution(
 def create_work_order(
     payload: WorkOrderCreate,
     db: Session = Depends(get_db),
+    _officer: Optional[User] = Depends(require_officer),
 ) -> WorkOrder:
     grievance = _get_grievance_or_404(db, payload.reference_number)
     dept = db.scalar(
@@ -631,6 +709,7 @@ def receive_mock_webhook(
 def list_alerts(
     acknowledged: Optional[bool] = None,
     db: Session = Depends(get_db),
+    _officer: Optional[User] = Depends(require_officer),
 ) -> list[SlaAlert]:
     stmt = select(SlaAlert).order_by(desc(SlaAlert.created_at))
     if acknowledged is not None:
@@ -642,6 +721,7 @@ def list_alerts(
 def list_notifications(
     grievance_id: Optional[int] = None,
     db: Session = Depends(get_db),
+    _officer: Optional[User] = Depends(require_officer),
 ) -> list[NotificationLog]:
     stmt = select(NotificationLog).order_by(desc(NotificationLog.created_at))
     if grievance_id is not None:
@@ -655,6 +735,7 @@ def list_audit_logs(
     grievance_id: Optional[int] = None,
     limit: int = Query(default=100, ge=1, le=500),
     db: Session = Depends(get_db),
+    _officer: Optional[User] = Depends(require_officer),
 ) -> list[AuditLog]:
     stmt = select(AuditLog).order_by(desc(AuditLog.timestamp))
     if actor:
@@ -710,6 +791,7 @@ def search_similar_cases(
 async def transcribe_citizen_voice(
     audio: UploadFile = File(...),
     language_hint: Optional[str] = Form(default=None),
+    _portal_user: Optional[User] = Depends(get_portal_user),
 ) -> dict[str, Any]:
     """Transcribe spoken citizen complaint (Marathi/Hindi/English) via local Whisper or Groq fallback."""
     audio_bytes = await audio.read()
@@ -726,7 +808,10 @@ async def transcribe_citizen_voice(
 
 
 @router.post("/intake/speak")
-async def speak_ai_summary(payload: SpeakIn) -> Response:
+async def speak_ai_summary(
+    payload: SpeakIn,
+    _portal_user: Optional[User] = Depends(get_portal_user),
+) -> Response:
     """Synthesize natural MP3 speech for the AI summary only (Marathi/Hindi/English)."""
     try:
         audio_bytes = await synthesize_summary_speech(
@@ -745,6 +830,7 @@ def intake_conversational_turn(
     payload: IntakeTurnIn,
     db: Session = Depends(get_db),
     rag: RagService = Depends(get_rag_service),
+    _portal_user: Optional[User] = Depends(get_portal_user),
 ) -> dict[str, Any]:
     """Convert messy Marathi/Hindi/English text or voice transcript into a structured draft."""
     return run_intake_turn(
@@ -763,6 +849,7 @@ async def analyze_citizen_image(
     language_hint: Optional[str] = Form(default=None),
     db: Session = Depends(get_db),
     rag: RagService = Depends(get_rag_service),
+    _portal_user: Optional[User] = Depends(get_portal_user),
 ) -> dict[str, Any]:
     """Extract EXIF GPS location, reverse geocode, strip EXIF, and run Vision LLM grievance analysis."""
     image_bytes = await image.read()
@@ -799,6 +886,7 @@ def process_confirmed_grievance(
     payload: AgentProcessIn,
     db: Session = Depends(get_db),
     rag: RagService = Depends(get_rag_service),
+    portal_user: Optional[User] = Depends(get_portal_user),
 ) -> dict[str, Any]:
     """Run LangGraph Intake -> RAG -> Policy Gate -> Decision -> Action on a confirmed draft."""
     if not payload.citizen_confirmed:
@@ -806,11 +894,18 @@ def process_confirmed_grievance(
             status_code=400,
             detail="Citizen confirmation gate: set citizen_confirmed=true after reviewing the draft.",
         )
+    confirmed_data = payload.model_dump()
+    if portal_user is not None:
+        confirmed_data["citizen_user_id"] = portal_user.id
+        if not confirmed_data.get("citizen_name"):
+            confirmed_data["citizen_name"] = portal_user.name
+        if not confirmed_data.get("citizen_contact"):
+            confirmed_data["citizen_contact"] = portal_user.email
     try:
         result = run_grievance_graph(
             db,
             rag,
-            confirmed_payload=payload.model_dump(),
+            confirmed_payload=confirmed_data,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -829,7 +924,10 @@ def process_confirmed_grievance(
 
 
 @router.get("/duplicate-groups", response_model=list[DuplicateGroupOut])
-def list_duplicate_groups(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+def list_duplicate_groups(
+    db: Session = Depends(get_db),
+    _officer: Optional[User] = Depends(require_officer),
+) -> list[dict[str, Any]]:
     groups = list(
         db.scalars(select(DuplicateGroup).order_by(desc(DuplicateGroup.created_at))).all()
     )
@@ -873,6 +971,7 @@ def confirm_duplicate_group(
     incident_code: str,
     payload: DuplicateGroupConfirmIn,
     db: Session = Depends(get_db),
+    _officer: Optional[User] = Depends(require_officer),
 ) -> dict[str, Any]:
     grp = db.scalar(
         select(DuplicateGroup).where(DuplicateGroup.incident_code == incident_code)
@@ -903,6 +1002,7 @@ def confirm_duplicate_group(
 def run_sla_and_recurrence_scan(
     payload: Optional[SlaScanIn] = None,
     db: Session = Depends(get_db),
+    _officer: Optional[User] = Depends(require_officer),
 ) -> dict[str, Any]:
     """Scan open grievances against demo SLA days and historical p75/p90 baselines."""
     ref_now = payload.reference_now if payload else None
@@ -914,6 +1014,7 @@ def acknowledge_alert(
     alert_id: int,
     payload: AlertAckIn,
     db: Session = Depends(get_db),
+    _officer: Optional[User] = Depends(require_officer),
 ) -> dict[str, Any]:
     alert = db.scalar(select(SlaAlert).where(SlaAlert.id == alert_id))
     if not alert:
@@ -933,7 +1034,10 @@ def acknowledge_alert(
 
 
 @router.get("/analytics/bottlenecks")
-def supervisor_bottlenecks(db: Session = Depends(get_db)) -> dict[str, Any]:
+def supervisor_bottlenecks(
+    db: Session = Depends(get_db),
+    _officer: Optional[User] = Depends(require_officer),
+) -> dict[str, Any]:
     """Return department & category p75/p90 bottleneck insights for supervisors."""
     return get_supervisor_bottlenecks(db)
 
@@ -943,6 +1047,7 @@ def list_webhook_deliveries(
     grievance_ref: Optional[str] = None,
     limit: int = Query(default=100, ge=1, le=500),
     db: Session = Depends(get_db),
+    _officer: Optional[User] = Depends(require_officer),
 ) -> list[dict[str, Any]]:
     """List mock work-order and pre-breach escalation webhook deliveries."""
     stmt = select(WebhookDelivery).order_by(desc(WebhookDelivery.received_at))

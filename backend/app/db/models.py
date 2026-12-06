@@ -123,6 +123,25 @@ class MockGrievanceHistory(Base):
     )
 
 
+class User(Base):
+    """Registered citizen and officer accounts (email + bcrypt password)."""
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    email: Mapped[str] = mapped_column(String(256), unique=True, nullable=False, index=True)
+    password_hash: Mapped[str] = mapped_column(String(256), nullable=False)
+    role: Mapped[str] = mapped_column(String(32), nullable=False, default="citizen", index=True)
+    department_id: Mapped[Optional[str]] = mapped_column(
+        String(16),
+        ForeignKey("department_directory.department_id"),
+        nullable=True,
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
 class Grievance(Base):
     """Live citizen grievances processed by the agentic redressal system."""
 
@@ -154,6 +173,9 @@ class Grievance(Base):
     citizen_contact_masked: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     # Internal-only notification target (never exposed in API schemas; always None for identity_hiding)
     citizen_contact_delivery: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
+    citizen_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=True, index=True
+    )
 
     urgency: Mapped[str] = mapped_column(String(16), nullable=False, default="MEDIUM")
     affected_population_estimate: Mapped[int] = mapped_column(Integer, nullable=False, default=1)

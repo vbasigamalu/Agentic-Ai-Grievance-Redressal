@@ -1,5 +1,7 @@
 "use client";
 
+import Image from "next/image";
+import Link from "next/link";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   BACKEND_ORIGIN,
@@ -17,6 +19,7 @@ import {
   getWebhookDeliveries,
   scanSla,
   updateStatus,
+  type AuthUser,
   type AuditLogOut,
   type BottleneckResponse,
   type Category,
@@ -27,6 +30,7 @@ import {
   type SlaAlertOut,
   type WebhookDeliveryOut,
 } from "@/lib/api";
+import { AuthGate } from "@/components/AuthGate";
 import {
   AlertBanner,
   Badge,
@@ -74,8 +78,30 @@ function parseEvidence(raw: string | null): Array<{
 }
 
 export default function OfficerPage() {
+  return (
+    <AuthGate
+      requiredRole="officer"
+      portalTitle="Officer & Supervisor Workbench"
+      portalSubtitle="Authorized officer email & password required"
+    >
+      {({ user, logout }) => (
+        <OfficerWorkbenchContent user={user} logout={logout} />
+      )}
+    </AuthGate>
+  );
+}
+
+function OfficerWorkbenchContent({
+  user,
+  logout,
+}: {
+  user: AuthUser;
+  logout: () => void;
+}) {
   const [tab, setTab] = useState<WorkbenchTab>("queue");
-  const [officerActor, setOfficerActor] = useState("HUMAN_OFFICER:supervisor");
+  const [officerActor, setOfficerActor] = useState(
+    `HUMAN_OFFICER:${user.email.split("@")[0]}`
+  );
 
   // Data state
   const [grievances, setGrievances] = useState<GrievanceOut[]>([]);
@@ -155,7 +181,10 @@ export default function OfficerPage() {
   }, [statusFilter, talukaFilter, categoryFilter]);
 
   useEffect(() => {
-    loadAll();
+    const timer = window.setTimeout(() => {
+      void loadAll();
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [loadAll]);
 
   const filteredGrievances = useMemo(() => {
@@ -302,7 +331,13 @@ export default function OfficerPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <span
+              className="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-[11px] text-slate-200 max-w-[180px] truncate"
+              title={user.email}
+            >
+              {user.email}
+            </span>
             <label className="text-xs text-slate-300 flex items-center gap-1.5">
               Actor:
               <input
@@ -318,12 +353,19 @@ export default function OfficerPage() {
             >
               {loading ? "Refreshing…" : "↻ Refresh"}
             </button>
-            <a
+            <button
+              type="button"
+              onClick={logout}
+              className="px-3 py-1.5 rounded bg-slate-800 hover:bg-red-900/60 border border-slate-700 text-xs font-medium"
+            >
+              Sign out
+            </button>
+            <Link
               href="/"
               className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-xs font-semibold"
             >
               ← Citizen Portal
-            </a>
+            </Link>
           </div>
         </div>
 
@@ -975,9 +1017,12 @@ export default function OfficerPage() {
                   <span className="text-xs font-semibold text-slate-600 block mb-1">
                     📷 Citizen Uploaded Photo (EXIF Stripped)
                   </span>
-                  <img
+                  <Image
                     src={`${BACKEND_ORIGIN}/api/attachments/${selected.attachment_filename}`}
                     alt="Complaint evidence"
+                    width={480}
+                    height={224}
+                    unoptimized
                     className="max-h-56 w-full object-contain rounded border bg-white"
                   />
                 </div>

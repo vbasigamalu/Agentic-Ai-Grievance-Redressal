@@ -33,16 +33,17 @@ if not exist "%ROOT_DIR%\backend\grievance_system.db" (
     popd
 )
 
-REM 3. Start FastAPI Backend on port 8000
+REM 3. Start FastAPI Backend on port 8000 (watch only app\ so DB/uploads never trigger reloads)
 echo [START] Launching FastAPI Backend (http://localhost:8000)...
-start "Grievance Backend (8000)" cmd /k "cd /d "%ROOT_DIR%\backend" && python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000"
+start "Grievance Backend (8000)" cmd /k "cd /d "%ROOT_DIR%\backend" && python -m uvicorn app.main:app --reload --reload-dir app --host 0.0.0.0 --port 8000"
 
 REM 4. Start Next.js Frontend on port 3000
 echo [START] Launching Next.js Frontend (http://localhost:3000)...
 start "Grievance Frontend (3000)" cmd /k "cd /d "%ROOT_DIR%\frontend" && npm run dev"
 
-REM 5. Wait briefly and open browser
-timeout /t 4 /nobreak >nul
+REM 5. Wait until backend health check responds (up to ~35s) before opening browser
+echo [WAIT] Waiting for FastAPI backend on port 8000 to finish loading models...
+powershell -NoProfile -Command "for ($i=0; $i -lt 35; $i++) { try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8000/health' -UseBasicParsing -TimeoutSec 2; if ($r.StatusCode -eq 200) { exit 0 } } catch {}; Start-Sleep -Seconds 1 }"
 start "" "http://localhost:3000"
 
 echo.

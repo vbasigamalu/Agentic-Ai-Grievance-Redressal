@@ -6,20 +6,118 @@
 const BASE = process.env.NEXT_PUBLIC_BACKEND_URL ?? "http://localhost:8000";
 export const BACKEND_ORIGIN = BASE;
 
+const TOKEN_STORAGE_KEY = "civic_auth_token";
+
+export function getAuthToken(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (token) {
+      window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted contexts
+  }
+}
+
+export function authHeaders(): Record<string, string> {
+  const tok = getAuthToken();
+  return tok ? { Authorization: `Bearer ${tok}` } : {};
+}
+
+function handleUnauthorized(status: number, path: string): void {
+  if (
+    status === 401 &&
+    !path.startsWith("/auth/login") &&
+    !path.startsWith("/auth/register") &&
+    typeof window !== "undefined"
+  ) {
+    setAuthToken(null);
+    window.dispatchEvent(new Event("civic-auth-expired"));
+  }
+}
+
+async function safeFetch(url: string, init: RequestInit): Promise<Response> {
+  const method = (init.method ?? "GET").toUpperCase();
+  try {
+    return await fetch(url, init);
+  } catch (err) {
+    if (method === "GET") {
+      await new Promise((r) => setTimeout(r, 1200));
+      try {
+        return await fetch(url, init);
+      } catch {
+        // fall through to clear offline error below
+      }
+    }
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `Cannot connect to backend API (${BASE}). Make sure FastAPI is running on port 8000 (wait a few seconds if it is still starting). [${detail}]`
+    );
+  }
+}
+
 async function api<T>(
   path: string,
   opts: RequestInit = {}
 ): Promise<T> {
-  const res = await fetch(`${BASE}/api${path}`, {
-    headers: { "Content-Type": "application/json", ...opts.headers },
+  const res = await safeFetch(`${BASE}/api${path}`, {
+    headers: {
+      "Content-Type": "application/json",
+      ...authHeaders(),
+      ...opts.headers,
+    },
     ...opts,
   });
   if (!res.ok) {
+    handleUnauthorized(res.status, path);
     const text = await res.text().catch(() => res.statusText);
     throw new Error(`API ${path} → ${res.status}: ${text}`);
   }
   return res.json() as Promise<T>;
 }
+
+export interface AuthUser {
+  id: number;
+  name: string;
+  email: string;
+  role: "citizen" | "officer" | string;
+  department_id: string | null;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface AuthTokenOut {
+  access_token: string;
+  token_type: string;
+  user: AuthUser;
+}
+
+export const registerCitizen = (name: string, email: string, password: string) =>
+  api<AuthTokenOut>("/auth/register", {
+    method: "POST",
+    body: JSON.stringify({ name, email, password }),
+  });
+
+export const loginUser = (email: string, password: string) =>
+  api<AuthTokenOut>("/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+
+export const fetchCurrentUser = () => api<AuthUser>("/auth/me");
+
+export const getMyGrievances = () => api<GrievanceOut[]>("/grievances/my");
 
 // ── Types (mirrors backend schemas) ──────────────────────────────────
 
@@ -303,11 +401,13 @@ export const transcribeAudio = async (blob: Blob, languageHint?: string) => {
   if (languageHint) {
     form.append("language_hint", languageHint);
   }
-  const res = await fetch(`${BASE}/api/intake/transcribe`, {
+  const res = await safeFetch(`${BASE}/api/intake/transcribe`, {
     method: "POST",
+    headers: { ...authHeaders() },
     body: form,
   });
   if (!res.ok) {
+    handleUnauthorized(res.status, "/intake/transcribe");
     const text = await res.text().catch(() => res.statusText);
     throw new Error(`Transcribe failed (${res.status}): ${text}`);
   }
@@ -320,12 +420,13 @@ export const transcribeAudio = async (blob: Blob, languageHint?: string) => {
 };
 
 export const speakSummary = async (text: string, language: string) => {
-  const res = await fetch(`${BASE}/api/intake/speak`, {
+  const res = await safeFetch(`${BASE}/api/intake/speak`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...authHeaders() },
     body: JSON.stringify({ text, language }),
   });
   if (!res.ok) {
+    handleUnauthorized(res.status, "/intake/speak");
     throw new Error(`TTS failed (${res.status})`);
   }
   return res.blob();
@@ -344,11 +445,13 @@ export const analyzeImage = async (
   if (languageHint) {
     form.append("language_hint", languageHint);
   }
-  const res = await fetch(`${BASE}/api/intake/analyze-image`, {
+  const res = await safeFetch(`${BASE}/api/intake/analyze-image`, {
     method: "POST",
+    headers: { ...authHeaders() },
     body: form,
   });
   if (!res.ok) {
+    handleUnauthorized(res.status, "/intake/analyze-image");
     const text = await res.text().catch(() => res.statusText);
     throw new Error(`Image analysis failed (${res.status}): ${text}`);
   }

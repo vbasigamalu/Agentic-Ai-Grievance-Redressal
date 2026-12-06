@@ -411,3 +411,32 @@ class AlertAckIn(BaseModel):
 class ConfirmResolutionIn(BaseModel):
     actor: str = Field(default="CITIZEN")
     feedback: str = Field(default="Satisfied")
+
+
+class AuthRegisterIn(BaseModel):
+    name: str = Field(min_length=2, max_length=128)
+    email: str = Field(min_length=5, max_length=256)
+    password: str = Field(min_length=6, max_length=72)
+
+
+class AuthLoginIn(BaseModel):
+    email: str = Field(min_length=5, max_length=256)
+    password: str = Field(min_length=1, max_length=72)
+
+
+class AuthUserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    email: str
+    role: str
+    department_id: Optional[str] = None
+    is_active: bool
+    created_at: datetime
+
+
+class AuthTokenOut(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: AuthUserOut

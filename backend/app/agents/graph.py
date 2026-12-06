@@ -28,7 +28,7 @@ from app.services.policy_gate import PolicyDecision, evaluate_policy_gate
 from app.services.priority import compute_holistic_priority
 from app.services.rag import RagService
 from app.services.sla_predictor import evaluate_grievance_sla_and_recurrence
-from app.services.webhook_dispatcher import dispatch_external_webhook
+from app.services.webhook_dispatcher import dispatch_external_webhook, format_citizen_email
 
 
 class GrievanceWorkflowState(TypedDict, total=False):
@@ -42,6 +42,7 @@ class GrievanceWorkflowState(TypedDict, total=False):
     broad_location_locality: str
     citizen_name: Optional[str]
     citizen_contact: Optional[str]
+    citizen_user_id: Optional[int]
     urgency: str
     affected_population_estimate: int
     ai_summary: str
@@ -285,7 +286,8 @@ def run_grievance_graph(
         redact = bool(pol["redact_identity"])
         masked_name = "[REDACTED_IDENTITY_HIDING_POLICY]" if redact else state.get("citizen_name")
         masked_contact = mask_contact(state.get("citizen_contact"), redact)
-        delivery_contact = None if redact else (state.get("citizen_contact") or None)
+        raw_contact = (state.get("citizen_contact") or "").strip()
+        delivery_contact = raw_contact or None
         safe_locality = "[BROAD_AREA_ONLY]" if redact else state["broad_location_locality"]
 
         evidence_cases = state["rag_result"]["results"]
@@ -302,6 +304,7 @@ def run_grievance_graph(
             citizen_name_masked=masked_name,
             citizen_contact_masked=masked_contact,
             citizen_contact_delivery=delivery_contact,
+            citizen_user_id=state.get("citizen_user_id"),
             urgency=state["urgency"],
             affected_population_estimate=int(state.get("affected_population_estimate", 1)),
             priority_score=float(state["priority_score"]),
@@ -367,18 +370,49 @@ def run_grievance_graph(
         )
 
         recipient = "[PROTECTED_CHANNEL]" if redact else (masked_contact or "demo-citizen@example.invalid")
+        cat_label = (
+            f"{pol.get('category')} - {pol.get('subcategory')}"
+            if pol.get("category") and pol.get("subcategory")
+            else state.get("category_id")
+        )
+        polite_email_body = format_citizen_email(
+            reference_number=ref_no,
+            event_type="GRIEVANCE_CREATED",
+            status=state["final_status"],
+            department_name=dept.department_name,
+            category_label=cat_label,
+            sla_days=int(pol["sla_days"]),
+            work_order_code=wo_code,
+            citizen_name=None if redact else state.get("citizen_name"),
+            assignee=pol.get("default_assignee"),
+            resolution_text=state.get("resolution_text"),
+            is_identity_hiding=redact,
+        )
+        # Optional outbound webhook (e.g. Next.js /api/notify or n8n/Zapier)
+        has_real_email = bool(
+            raw_contact and "@" in raw_contact and not raw_contact.lower().endswith(".invalid")
+        )
+        email_dispatched = dispatch_external_webhook(
+            to=raw_contact or recipient,
+            subject=f"[{ref_no}] Complaint Registered: {state['final_status']} ({wo_code})",
+            body=polite_email_body,
+            reference_number=ref_no,
+            is_identity_hiding=redact,
+            is_simulated=not has_real_email,
+            event_type="GRIEVANCE_CREATED",
+            extra=outbound_payload,
+            citizen_self_receipt=has_real_email,
+        )
+
         db.add_all(
             [
                 NotificationLog(
                     grievance_id=grievance.id,
                     channel="EMAIL_SIM",
                     recipient_masked=recipient,
-                    subject=f"[{ref_no}] Status: {state['final_status']} ({wo_code})",
-                    message_body=(
-                        f"Simulated Email: Ticket {ref_no} ({state['final_status']}) assigned to "
-                        f"{dept.department_name}. Demo SLA: {pol['sla_days']} day(s)."
-                    ),
-                    is_simulated=True,
+                    subject=f"[{ref_no}] Complaint Registered: {state['final_status']} ({wo_code})",
+                    message_body=polite_email_body,
+                    is_simulated=not (has_real_email and email_dispatched),
                 ),
                 NotificationLog(
                     grievance_id=grievance.id,
@@ -391,22 +425,6 @@ def run_grievance_graph(
                     is_simulated=True,
                 ),
             ]
-        )
-
-        # Optional outbound webhook (e.g. Next.js /api/notify or n8n/Zapier)
-        raw_contact = "" if redact else (state.get("citizen_contact") or "")
-        dispatch_external_webhook(
-            to=raw_contact or recipient,
-            subject=f"[{ref_no}] Status: {state['final_status']} ({wo_code})",
-            body=(
-                f"Ticket {ref_no} ({state['final_status']}) assigned to "
-                f"{dept.department_name}. Demo SLA: {pol['sla_days']} day(s)."
-            ),
-            reference_number=ref_no,
-            is_identity_hiding=redact,
-            is_simulated=not bool(raw_contact),
-            event_type="GRIEVANCE_CREATED",
-            extra=outbound_payload,
         )
 
         # Mandatory AI_SYSTEM audit entries
@@ -531,6 +549,7 @@ def run_grievance_graph(
         "broad_location_locality": confirmed_payload.get("broad_location_locality", ""),
         "citizen_name": confirmed_payload.get("citizen_name"),
         "citizen_contact": confirmed_payload.get("citizen_contact"),
+        "citizen_user_id": confirmed_payload.get("citizen_user_id"),
         "urgency": confirmed_payload.get("urgency", "MEDIUM"),
         "affected_population_estimate": int(confirmed_payload.get("affected_population_estimate", 1)),
         "ai_summary": confirmed_payload.get("ai_summary", ""),

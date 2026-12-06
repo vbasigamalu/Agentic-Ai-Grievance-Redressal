@@ -8,14 +8,17 @@ import {
   analyzeImage,
   agentProcess,
   getGrievance,
+  getMyGrievances,
   confirmResolution,
   disputeResolution,
   transcribeAudio,
   speakSummary,
+  type AuthUser,
   type IntakeDraftOut,
   type AgentProcessOut,
   type GrievanceOut,
 } from "@/lib/api";
+import { AuthGate } from "@/components/AuthGate";
 import {
   Badge,
   statusColor,
@@ -141,6 +144,18 @@ function TicketCreatedScreen({
           </a>
         )}
       </div>
+
+      {g.is_identity_hiding ? (
+        <AlertBanner
+          type="info"
+          message={`Privacy Protection Active: Your name, contact details, and exact street locality are hidden from department & officer views (${g.reference_number}). If you provided an email, your private confirmation mail was sent directly using "Dear Citizen," with your identity redacted.`}
+        />
+      ) : g.citizen_contact_masked && g.citizen_contact_masked.includes("@") ? (
+        <AlertBanner
+          type="success"
+          message={`Official confirmation email dispatched to ${g.citizen_contact_masked}. (Check spam/promotions if not seen in your inbox.)`}
+        />
+      ) : null}
 
       {/* Grievance detail */}
       <Card>
@@ -652,9 +667,31 @@ function StatusTracker({ labels }: { labels: Record<string, string> }) {
 
 // ── Main Page ─────────────────────────────────────────────────────────
 export default function CitizenPage() {
+  return (
+    <AuthGate
+      requiredRole="citizen"
+      portalTitle="Citizen Grievance Portal"
+      portalSubtitle="Sign in or create an account with your email & password"
+    >
+      {({ user, logout }) => (
+        <CitizenPortalContent user={user} logout={logout} />
+      )}
+    </AuthGate>
+  );
+}
+
+function CitizenPortalContent({
+  user,
+  logout,
+}: {
+  user: AuthUser;
+  logout: () => void;
+}) {
   const [lang, setLang] = useState<LangCode>("en");
   const labels = UI_LABELS[lang];
-  const [activeTab, setActiveTab] = useState<"chat" | "track">("chat");
+  const [activeTab, setActiveTab] = useState<"chat" | "mine" | "track">("chat");
+  const [myGrievances, setMyGrievances] = useState<GrievanceOut[]>([]);
+  const [loadingMine, setLoadingMine] = useState(false);
 
   // Chat state
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -663,8 +700,8 @@ export default function CitizenPage() {
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState<IntakeDraftOut | null>(null);
   const [priorTurnDraft, setPriorTurnDraft] = useState<IntakeDraftOut | null>(null);
-  const [citizenName, setCitizenName] = useState("");
-  const [citizenContact, setCitizenContact] = useState("");
+  const [citizenName, setCitizenName] = useState(user.name || "");
+  const [citizenContact, setCitizenContact] = useState(user.email || "");
   const [submitting, setSubmitting] = useState(false);
   const [ticketResult, setTicketResult] = useState<AgentProcessOut | null>(null);
 
@@ -1022,6 +1059,19 @@ export default function CitizenPage() {
             <p className="text-xs text-slate-500">{labels.subtitle}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <span
+              className="px-2 py-1 rounded bg-slate-100 text-slate-700 text-[11px] font-medium max-w-[165px] truncate"
+              title={user.email}
+            >
+              {user.email}
+            </span>
+            <button
+              type="button"
+              onClick={logout}
+              className="px-2 py-1 rounded text-xs font-medium bg-slate-100 text-slate-600 hover:bg-slate-200 transition"
+            >
+              Sign out
+            </button>
             {/* Auto-Speak AI Summary toggle */}
             <button
               type="button"
@@ -1063,16 +1113,29 @@ export default function CitizenPage() {
 
         {/* Tabs */}
         <div className="max-w-2xl mx-auto px-4 flex gap-4 border-t border-slate-100">
-          {(["chat", "track"] as const).map((tab) => (
+          {(["chat", "mine", "track"] as const).map((tab) => (
             <button
               key={tab}
-              onClick={() => setActiveTab(tab)}
+              onClick={() => {
+                setActiveTab(tab);
+                if (tab === "mine") {
+                  setLoadingMine(true);
+                  void getMyGrievances()
+                    .then((rows) => setMyGrievances(rows))
+                    .catch((e) => setError(String(e)))
+                    .finally(() => setLoadingMine(false));
+                }
+              }}
               className={`py-2 text-sm font-medium border-b-2 transition ${activeTab === tab
                 ? "border-blue-500 text-blue-600"
                 : "border-transparent text-slate-500 hover:text-slate-700"
                 }`}
             >
-              {tab === "chat" ? labels.chat_tab : labels.tracker_tab}
+              {tab === "chat"
+                ? labels.chat_tab
+                : tab === "mine"
+                ? "My Complaints"
+                : labels.tracker_tab}
             </button>
           ))}
         </div>
@@ -1081,6 +1144,64 @@ export default function CitizenPage() {
       <main className="max-w-2xl mx-auto px-4 py-6">
         {activeTab === "track" ? (
           <StatusTracker labels={labels} />
+        ) : activeTab === "mine" ? (
+          <Card>
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="font-semibold text-slate-900">
+                My Filed Complaints
+              </h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setLoadingMine(true);
+                  void getMyGrievances()
+                    .then((rows) => setMyGrievances(rows))
+                    .catch((e) => setError(String(e)))
+                    .finally(() => setLoadingMine(false));
+                }}
+                className="text-xs text-blue-600 hover:underline"
+              >
+                ↻ Refresh
+              </button>
+            </div>
+            {loadingMine ? (
+              <div className="py-6 text-center text-sm text-slate-500">
+                <Spinner size={4} /> Loading your complaints…
+              </div>
+            ) : myGrievances.length === 0 ? (
+              <p className="text-sm text-slate-500 py-4 text-center">
+                No complaints submitted from this account yet.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {myGrievances.map((g) => (
+                  <div
+                    key={g.reference_number}
+                    className="border border-slate-200 rounded-lg p-3 text-sm space-y-1 bg-slate-50/50"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-semibold text-blue-700">
+                        {g.reference_number}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <Badge color={statusColor(g.status)}>{g.status}</Badge>
+                        <Badge color={urgencyColor(g.urgency)}>
+                          {g.urgency}
+                        </Badge>
+                      </div>
+                    </div>
+                    <p className="text-xs text-slate-700">
+                      {g.ai_summary || g.normalized_description}
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      {g.category_id} • {g.broad_location_taluka} •{" "}
+                      {new Date(g.submission_date).toLocaleDateString()}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
         ) : ticketResult ? (
           <TicketCreatedScreen
             result={ticketResult}

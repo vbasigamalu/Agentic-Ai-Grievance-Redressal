@@ -45,7 +45,7 @@ class Settings:
 
     groq_api_key: str = os.getenv("GROQ_API_KEY", "")
     groq_base_url: str = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
-    groq_model: str = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    groq_model: str = os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b")
     groq_vision_model: str = os.getenv(
         "GROQ_VISION_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct"
     )
@@ -88,6 +88,14 @@ class Settings:
     reverse_geocode_enabled: bool = (
         os.getenv("REVERSE_GEOCODE_ENABLED", "true").lower() == "true"
     )
+
+    # Authentication (bcrypt + JWT)
+    jwt_secret_key: str = os.getenv(
+        "JWT_SECRET_KEY",
+        "civic-grievance-dev-jwt-secret-change-in-prod-32bytes",
+    )
+    jwt_expire_minutes: int = int(os.getenv("JWT_EXPIRE_MINUTES", "720"))
+    auth_required: bool = os.getenv("AUTH_REQUIRED", "true").lower() == "true"
 
 
 settings = Settings()
