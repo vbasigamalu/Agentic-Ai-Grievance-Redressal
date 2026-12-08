@@ -440,3 +440,72 @@ class AuthTokenOut(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: AuthUserOut
+
+
+class PublicTraceSpanOut(BaseModel):
+    id: str
+    parent_observation_id: Optional[str] = None
+    name: str
+    type: str
+    level: Optional[str] = None
+    start_time: Optional[str] = None
+    end_time: Optional[str] = None
+    public: Optional[bool] = None
+    input: Any = None
+    output: Any = None
+    metadata: Any = None
+
+
+class PublicTraceAuditOut(BaseModel):
+    actor: str
+    model_or_agent: str
+    confidence: Optional[float] = None
+    action: str
+    policy_rule: Optional[str] = None
+    reasoning: str
+    timestamp: datetime
+
+
+class PublicTraceWorkOrderOut(BaseModel):
+    work_order_code: str
+    department_id: str
+    assignee: str
+    webhook_status: str
+    created_at: datetime
+
+
+class PublicTraceOut(BaseModel):
+    reference_number: str
+    language: str
+    category_id: str
+    category_name: Optional[str] = None
+    department_id: str
+    department_name: Optional[str] = None
+    assignee: str
+    broad_location_taluka: str
+    broad_location_locality: str
+    citizen_name_masked: Optional[str] = None
+    urgency: str
+    affected_population_estimate: int
+    priority_score: float
+    priority_label: str
+    status: str
+    is_sensitive: bool
+    is_identity_hiding: bool
+    ai_summary: Optional[str] = None
+    normalized_description: str
+    ai_sentiment: Optional[str] = None
+    ai_confidence: Optional[float] = None
+    policy_rule_applied: Optional[str] = None
+    retrieved_evidence: list[dict[str, Any]]
+    sla_days: int
+    submission_date: datetime
+    due_date: datetime
+    resolved_at: Optional[datetime] = None
+    resolution_actor: str
+    langfuse_trace_id: Optional[str] = None
+    langfuse_trace_url: Optional[str] = None
+    langfuse_public: Optional[bool] = None
+    langfuse_spans: list[PublicTraceSpanOut]
+    audit_logs: list[PublicTraceAuditOut]
+    work_orders: list[PublicTraceWorkOrderOut]

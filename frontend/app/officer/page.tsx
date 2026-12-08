@@ -31,6 +31,7 @@ import {
   type WebhookDeliveryOut,
 } from "@/lib/api";
 import { AuthGate } from "@/components/AuthGate";
+import { TraceLinks } from "@/components/TraceLinks";
 import {
   AlertBanner,
   Badge,
@@ -1199,18 +1200,14 @@ function OfficerWorkbenchContent({
               </div>
             </div>
 
-            {selected.langfuse_trace_url && (
-              <div className="border-t pt-2 text-right">
-                <a
-                  href={selected.langfuse_trace_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-xs text-blue-600 underline"
-                >
-                  Open Langfuse Trace ({selected.langfuse_trace_id}) ↗
-                </a>
-              </div>
-            )}
+            <div className="border-t pt-2">
+              <TraceLinks
+                referenceNumber={selected.reference_number}
+                langfuseTraceUrl={selected.langfuse_trace_url}
+                langfuseTraceId={selected.langfuse_trace_id}
+                align="right"
+              />
+            </div>
           </div>
         </div>
       )}

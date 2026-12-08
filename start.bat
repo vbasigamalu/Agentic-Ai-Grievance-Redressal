@@ -41,9 +41,9 @@ REM 4. Start Next.js Frontend on port 3000
 echo [START] Launching Next.js Frontend (http://localhost:3000)...
 start "Grievance Frontend (3000)" cmd /k "cd /d "%ROOT_DIR%\frontend" && npm run dev"
 
-REM 5. Wait until backend health check responds (up to ~35s) before opening browser
+REM 5. Wait until backend health check responds (up to ~120s for cold model load) before opening browser
 echo [WAIT] Waiting for FastAPI backend on port 8000 to finish loading models...
-powershell -NoProfile -Command "for ($i=0; $i -lt 35; $i++) { try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8000/health' -UseBasicParsing -TimeoutSec 2; if ($r.StatusCode -eq 200) { exit 0 } } catch {}; Start-Sleep -Seconds 1 }"
+powershell -NoProfile -Command "for ($i=0; $i -lt 120; $i++) { try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8000/health' -UseBasicParsing -TimeoutSec 2; if ($r.StatusCode -eq 200) { exit 0 } } catch {}; Start-Sleep -Seconds 1 }; Write-Warning 'Backend health check timed out after 120s; check Grievance Backend window.'"
 start "" "http://localhost:3000"
 
 echo.

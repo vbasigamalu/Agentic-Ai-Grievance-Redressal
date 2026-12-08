@@ -19,6 +19,7 @@ import {
   type GrievanceOut,
 } from "@/lib/api";
 import { AuthGate } from "@/components/AuthGate";
+import { TraceLinks } from "@/components/TraceLinks";
 import {
   Badge,
   statusColor,
@@ -133,16 +134,12 @@ function TicketCreatedScreen({
         <p className="text-green-700 text-sm mt-1">
           Complaint registered successfully
         </p>
-        {result.trace?.trace_url && (
-          <a
-            href={result.trace.trace_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-xs text-blue-600 underline mt-2 inline-block"
-          >
-            View Langfuse trace ↗
-          </a>
-        )}
+        <TraceLinks
+          referenceNumber={g.reference_number}
+          langfuseTraceUrl={result.trace?.trace_url}
+          langfuseTraceId={result.trace?.trace_id}
+          align="center"
+        />
       </div>
 
       {g.is_identity_hiding ? (
@@ -649,16 +646,11 @@ function StatusTracker({ labels }: { labels: Record<string, string> }) {
               </div>
             )}
 
-          {grievance.langfuse_trace_url && (
-            <a
-              href={grievance.langfuse_trace_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-xs text-blue-500 underline mt-2 inline-block"
-            >
-              View AI trace ↗
-            </a>
-          )}
+          <TraceLinks
+            referenceNumber={grievance.reference_number}
+            langfuseTraceUrl={grievance.langfuse_trace_url}
+            langfuseTraceId={grievance.langfuse_trace_id}
+          />
         </Card>
       )}
     </div>

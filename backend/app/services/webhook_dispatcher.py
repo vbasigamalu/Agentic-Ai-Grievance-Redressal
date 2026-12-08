@@ -222,7 +222,7 @@ def notify_citizen_status_update(
 ) -> None:
     """Log notification in `notifications_log` and dispatch outbound email/webhook when applicable."""
     from sqlalchemy import select
-    from app.db.models import DepartmentDirectory, GrievanceCategoryMaster, NotificationLog
+    from app.db.models import DepartmentDirectory, GrievanceCategoryMaster, NotificationLog, User
 
     redact = bool(grievance.is_identity_hiding)
     recipient_masked = (
@@ -231,6 +231,10 @@ def notify_citizen_status_update(
         else (grievance.citizen_contact_masked or "demo-citizen@example.invalid")
     )
     delivery_target = (grievance.citizen_contact_delivery or "").strip() or None
+    if not delivery_target and grievance.citizen_user_id:
+        owner = db.scalar(select(User).where(User.id == grievance.citizen_user_id))
+        if owner and owner.email:
+            delivery_target = owner.email.strip()
     has_real_email = bool(
         delivery_target
         and "@" in delivery_target

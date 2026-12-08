@@ -175,3 +175,46 @@ def test_bcrypt_register_login_and_role_guards(auth_client):
     )
     assert upd_res.status_code == 200
     assert upd_res.json()["status"] == "In Progress"
+
+    # 6. Public trace endpoint works WITHOUT authentication (jury / incognito access)
+    pub_res = client.get(f"/api/traces/{ref_no}")
+    assert pub_res.status_code == 200, pub_res.text
+    pub_data = pub_res.json()
+    assert pub_data["reference_number"] == ref_no
+    assert pub_data["is_identity_hiding"] is False
+    assert pub_data["broad_location_locality"] == "Main Square"
+    assert len(pub_data["audit_logs"]) >= 1
+    assert len(pub_data["work_orders"]) == 1
+    assert "citizen_contact_masked" not in pub_data
+
+    # 7. Sensitive identity_hiding ticket redacts PII and street locality on public trace
+    sens_res = client.post(
+        "/api/agents/process",
+        headers=citizen_headers,
+        json={
+            "raw_input": "Threat near private residence lane 4.",
+            "language": "en",
+            "category_id": "C026",
+            "normalized_description": "Threat near private residence lane 4.",
+            "confidence": 0.92,
+            "broad_location_taluka": "Nanded",
+            "broad_location_locality": "Secret Street Lane 4",
+            "citizen_name": "Confidential Citizen",
+            "citizen_contact": "secret@example.com",
+            "urgency": "CRITICAL",
+            "affected_population_estimate": 2,
+            "citizen_confirmed": True,
+        },
+    )
+    assert sens_res.status_code == 201, sens_res.text
+    sens_ref = sens_res.json()["grievance"]["reference_number"]
+
+    sens_pub = client.get(f"/api/traces/{sens_ref}")
+    assert sens_pub.status_code == 200, sens_pub.text
+    sens_data = sens_pub.json()
+    assert sens_data["is_identity_hiding"] is True
+    assert sens_data["broad_location_locality"] == "[REDACTED_IDENTITY_HIDING_POLICY]"
+    assert sens_data["citizen_name_masked"] == "[REDACTED_IDENTITY_HIDING_POLICY]"
+    assert "Secret Street Lane 4" not in str(sens_data)
+    assert "secret@example.com" not in str(sens_data)
+    assert "Confidential Citizen" not in str(sens_data)

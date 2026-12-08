@@ -3,7 +3,13 @@
  * All functions throw on non-2xx responses.
  */
 
-const BASE = process.env.NEXT_PUBLIC_BACKEND_URL ?? "http://localhost:8000";
+const ENV_BACKEND = (process.env.NEXT_PUBLIC_BACKEND_URL ?? "")
+  .trim()
+  .replace(/\/+$/, "");
+const USE_SAME_ORIGIN_PROXY =
+  !ENV_BACKEND ||
+  /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(ENV_BACKEND);
+const BASE = USE_SAME_ORIGIN_PROXY ? "/api/backend" : ENV_BACKEND;
 export const BACKEND_ORIGIN = BASE;
 
 const TOKEN_STORAGE_KEY = "civic_auth_token";
@@ -550,3 +556,84 @@ export const getAuditLogs = () => api<AuditLogOut[]>("/audit-logs");
 export const getNotifications = () => api<NotificationOut[]>("/notifications");
 export const getWebhookDeliveries = () =>
   api<WebhookDeliveryOut[]>("/webhooks/deliveries");
+
+export interface PublicTraceSpanOut {
+  id: string;
+  parent_observation_id: string | null;
+  name: string;
+  type: string;
+  level: string | null;
+  start_time: string | null;
+  end_time: string | null;
+  public: boolean | null;
+  input: unknown;
+  output: unknown;
+  metadata: unknown;
+}
+
+export interface PublicTraceAuditOut {
+  actor: string;
+  model_or_agent: string;
+  confidence: number | null;
+  action: string;
+  policy_rule: string | null;
+  reasoning: string;
+  timestamp: string;
+}
+
+export interface PublicTraceWorkOrderOut {
+  work_order_code: string;
+  department_id: string;
+  assignee: string;
+  webhook_status: string;
+  created_at: string;
+}
+
+export interface PublicTraceOut {
+  reference_number: string;
+  language: string;
+  category_id: string;
+  category_name: string | null;
+  department_id: string;
+  department_name: string | null;
+  assignee: string;
+  broad_location_taluka: string;
+  broad_location_locality: string;
+  citizen_name_masked: string | null;
+  urgency: string;
+  affected_population_estimate: number;
+  priority_score: number;
+  priority_label: string;
+  status: string;
+  is_sensitive: boolean;
+  is_identity_hiding: boolean;
+  ai_summary: string | null;
+  normalized_description: string;
+  ai_sentiment: string | null;
+  ai_confidence: number | null;
+  policy_rule_applied: string | null;
+  retrieved_evidence: Array<Record<string, unknown>>;
+  sla_days: number;
+  submission_date: string;
+  due_date: string;
+  resolved_at: string | null;
+  resolution_actor: string;
+  langfuse_trace_id: string | null;
+  langfuse_trace_url: string | null;
+  langfuse_public: boolean | null;
+  langfuse_spans: PublicTraceSpanOut[];
+  audit_logs: PublicTraceAuditOut[];
+  work_orders: PublicTraceWorkOrderOut[];
+}
+
+export const getPublicTrace = async (refNo: string): Promise<PublicTraceOut> => {
+  const res = await safeFetch(`/api/public-trace/${encodeURIComponent(refNo)}`, {
+    method: "GET",
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => res.statusText);
+    throw new Error(`Public trace load failed (${res.status}): ${text}`);
+  }
+  return res.json() as Promise<PublicTraceOut>;
+};

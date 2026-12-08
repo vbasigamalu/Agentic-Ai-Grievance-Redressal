@@ -54,6 +54,10 @@ from app.schemas import (
     IntakeDraftOut,
     IntakeTurnIn,
     NotificationOut,
+    PublicTraceAuditOut,
+    PublicTraceOut,
+    PublicTraceSpanOut,
+    PublicTraceWorkOrderOut,
     RagIndexOut,
     RagSearchIn,
     RagSearchOut,
@@ -1066,3 +1070,128 @@ def list_webhook_deliveries(
         }
         for r in rows
     ]
+
+
+@router.get("/traces/{ref_no}", response_model=PublicTraceOut)
+def get_public_grievance_trace(
+    ref_no: str,
+    db: Session = Depends(get_db),
+) -> PublicTraceOut:
+    """
+    Unauthenticated, PII-redacted public execution trace endpoint for jury / incognito review.
+    Combines local multi-agent AuditLog + RAG + WorkOrder records with server-side Langfuse spans.
+    """
+    grievance = _get_grievance_or_404(db, ref_no)
+    category = db.scalar(
+        select(GrievanceCategoryMaster).where(
+            GrievanceCategoryMaster.category_id == grievance.category_id
+        )
+    )
+    dept = db.scalar(
+        select(DepartmentDirectory).where(
+            DepartmentDirectory.department_id == grievance.department_id
+        )
+    )
+    audit_rows = list(
+        db.scalars(
+            select(AuditLog)
+            .where(AuditLog.grievance_id == grievance.id)
+            .order_by(AuditLog.timestamp)
+        ).all()
+    )
+    work_orders = list(
+        db.scalars(
+            select(WorkOrder)
+            .where(WorkOrder.grievance_id == grievance.id)
+            .order_by(WorkOrder.created_at)
+        ).all()
+    )
+
+    retrieved_evidence: list[dict[str, Any]] = []
+    if grievance.retrieved_evidence_json:
+        try:
+            parsed = json.loads(grievance.retrieved_evidence_json)
+            if isinstance(parsed, dict):
+                results = parsed.get("results") or []
+                if isinstance(results, list):
+                    retrieved_evidence = results
+            elif isinstance(parsed, list):
+                retrieved_evidence = parsed
+        except Exception:
+            retrieved_evidence = []
+
+    live_trace = tracer.fetch_trace_observations(
+        grievance.langfuse_trace_id,
+        identity_hiding=grievance.is_identity_hiding,
+    )
+
+    if grievance.is_identity_hiding:
+        safe_locality = "[REDACTED_IDENTITY_HIDING_POLICY]"
+        safe_name = "[REDACTED_IDENTITY_HIDING_POLICY]"
+        safe_description = (
+            grievance.ai_summary
+            or "[Redacted under identity-hiding policy; broad category and taluka metadata preserved.]"
+        )
+    else:
+        safe_locality = grievance.broad_location_locality
+        safe_name = grievance.citizen_name_masked
+        safe_description = grievance.normalized_description
+
+    return PublicTraceOut(
+        reference_number=grievance.reference_number,
+        language=grievance.language,
+        category_id=grievance.category_id,
+        category_name=f"{category.category} — {category.subcategory}" if category else None,
+        department_id=grievance.department_id,
+        department_name=dept.department_name if dept else None,
+        assignee=grievance.assignee,
+        broad_location_taluka=grievance.broad_location_taluka,
+        broad_location_locality=safe_locality,
+        citizen_name_masked=safe_name,
+        urgency=grievance.urgency,
+        affected_population_estimate=grievance.affected_population_estimate,
+        priority_score=grievance.priority_score,
+        priority_label=grievance.priority_label,
+        status=grievance.status,
+        is_sensitive=grievance.is_sensitive,
+        is_identity_hiding=grievance.is_identity_hiding,
+        ai_summary=grievance.ai_summary,
+        normalized_description=safe_description,
+        ai_sentiment=grievance.ai_sentiment,
+        ai_confidence=grievance.ai_confidence,
+        policy_rule_applied=grievance.policy_rule_applied,
+        retrieved_evidence=retrieved_evidence,
+        sla_days=grievance.sla_days,
+        submission_date=grievance.submission_date,
+        due_date=grievance.due_date,
+        resolved_at=grievance.resolved_at,
+        resolution_actor=grievance.resolution_actor,
+        langfuse_trace_id=grievance.langfuse_trace_id,
+        langfuse_trace_url=grievance.langfuse_trace_url,
+        langfuse_public=live_trace["langfuse_public"],
+        langfuse_spans=[
+            PublicTraceSpanOut(**span) for span in live_trace["spans"]
+        ],
+        audit_logs=[
+            PublicTraceAuditOut(
+                actor=row.actor,
+                model_or_agent=row.model_or_agent,
+                confidence=row.confidence,
+                action=row.action,
+                policy_rule=row.policy_rule,
+                reasoning=row.reasoning,
+                timestamp=row.timestamp,
+            )
+            for row in audit_rows
+        ],
+        work_orders=[
+            PublicTraceWorkOrderOut(
+                work_order_code=wo.work_order_code,
+                department_id=wo.department_id,
+                assignee=wo.assignee,
+                webhook_status=wo.webhook_status,
+                created_at=wo.created_at,
+            )
+            for wo in work_orders
+        ],
+    )

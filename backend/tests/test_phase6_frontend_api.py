@@ -255,6 +255,30 @@ def test_status_update_dispatches_email_webhook_and_preserves_masking(phase6_cli
         assert "Priya Protected" not in sens_sent["body"]
         assert sens_sent["extra"]["locality"] == "[REDACTED]"
 
+        # 4. Officer updates status on the sensitive complaint -> citizen STILL receives status email privately
+        mock_post.reset_mock()
+        sens_upd = phase6_client.patch(
+            f"/api/grievances/{sg['reference_number']}/status",
+            json={
+                "status": "In Progress",
+                "resolution_text": "Women safety cell patrol assigned.",
+                "actor": "HUMAN_OFFICER:supervisor",
+                "reasoning": "Assigned field officer for priority review.",
+            },
+        )
+        assert sens_upd.status_code == 200, sens_upd.text
+        assert sens_upd.json()["status"] == "In Progress"
+        mock_post.assert_called_once()
+        sens_upd_sent = mock_post.call_args.kwargs["json"]
+        assert sens_upd_sent["to"] == "priya.private@example.com"
+        assert sens_upd_sent["event_type"] == "STATUS_UPDATED"
+        assert sens_upd_sent["citizen_self_receipt"] is True
+        assert sens_upd_sent["is_simulated"] is False
+        assert sens_upd_sent["body"].startswith("Dear Citizen,")
+        assert "In Progress" in sens_upd_sent["body"]
+        assert "Women safety cell patrol assigned." in sens_upd_sent["body"]
+        assert "Priya Protected" not in sens_upd_sent["body"]
+
 
 def _make_jpeg_with_gps(lat_deg: int = 19, lat_min: int = 8, lat_sec: float = 17.88,
                         lon_deg: int = 77, lon_min: int = 19, lon_sec: float = 15.6) -> bytes:

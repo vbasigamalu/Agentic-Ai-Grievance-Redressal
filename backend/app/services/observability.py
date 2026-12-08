@@ -8,9 +8,46 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+import httpx
+
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+
+_ALWAYS_REDACTED_KEYS = {
+    "citizen_name",
+    "citizen_contact",
+    "citizen_contact_delivery",
+    "email",
+    "phone",
+    "mobile",
+}
+_IDENTITY_HIDING_KEYS = {
+    "broad_location_locality",
+    "locality",
+    "street",
+    "address",
+    "citizen_name_masked",
+    "citizen_contact_masked",
+}
+
+
+def _redact_trace_payload(value: Any, identity_hiding: bool) -> Any:
+    """Recursively redact PII fields before exposing trace payloads publicly."""
+    if isinstance(value, dict):
+        sanitized: dict[str, Any] = {}
+        for k, v in value.items():
+            key_lower = str(k).lower()
+            if key_lower in _ALWAYS_REDACTED_KEYS:
+                sanitized[k] = "[REDACTED]"
+            elif identity_hiding and key_lower in _IDENTITY_HIDING_KEYS:
+                sanitized[k] = "[REDACTED_IDENTITY_HIDING_POLICY]"
+            else:
+                sanitized[k] = _redact_trace_payload(v, identity_hiding)
+        return sanitized
+    if isinstance(value, list):
+        return [_redact_trace_payload(item, identity_hiding) for item in value]
+    return value
 
 try:
     from langfuse import Langfuse, propagate_attributes
@@ -91,6 +128,8 @@ class ObservabilityTracer:
                     metadata=safe_metadata,
                 ) as root_span:
                     self._client.set_current_trace_as_public()
+                    if hasattr(root_span, "set_trace_as_public"):
+                        root_span.set_trace_as_public()
                     tags = ["grievance-redressal", f"lang:{language}", f"cat:{category_id}"]
                     if is_sensitive:
                         tags.append("sensitive")
@@ -170,6 +209,67 @@ class ObservabilityTracer:
             spans=spans,
             final_output={"status": "ok", "spans_recorded": len(spans)},
         )
+
+    def fetch_trace_observations(
+        self,
+        trace_id: Optional[str],
+        *,
+        identity_hiding: bool = False,
+    ) -> dict[str, Any]:
+        """Fetch sanitized observation spans for a Langfuse trace server-side."""
+        if (
+            not trace_id
+            or trace_id.startswith("hf-")
+            or self._client is None
+            or not settings.langfuse_public_key
+            or not settings.langfuse_secret_key
+        ):
+            return {"langfuse_public": None, "spans": []}
+
+        url = f"{settings.langfuse_host.rstrip('/')}/api/public/v2/observations"
+        try:
+            res = httpx.get(
+                url,
+                params={"traceId": trace_id, "limit": 50},
+                auth=(settings.langfuse_public_key, settings.langfuse_secret_key),
+                timeout=6.0,
+            )
+            if res.status_code != 200:
+                logger.warning(
+                    "Langfuse observations fetch returned %s for trace %s",
+                    res.status_code,
+                    trace_id,
+                )
+                return {"langfuse_public": None, "spans": []}
+
+            raw_items = res.json().get("data") or []
+            raw_items.sort(key=lambda item: str(item.get("startTime") or ""))
+
+            langfuse_public: Optional[bool] = None
+            spans: list[dict[str, Any]] = []
+            for item in raw_items:
+                if isinstance(item.get("public"), bool):
+                    if item.get("isRootObservation") or langfuse_public is None:
+                        langfuse_public = item.get("public")
+                spans.append(
+                    {
+                        "id": str(item.get("id") or ""),
+                        "parent_observation_id": item.get("parentObservationId"),
+                        "name": str(item.get("name") or "span"),
+                        "type": str(item.get("type") or "SPAN"),
+                        "level": item.get("level"),
+                        "start_time": item.get("startTime"),
+                        "end_time": item.get("endTime"),
+                        "public": item.get("public"),
+                        "input": _redact_trace_payload(item.get("input"), identity_hiding),
+                        "output": _redact_trace_payload(item.get("output"), identity_hiding),
+                        "metadata": _redact_trace_payload(item.get("metadata"), identity_hiding),
+                    }
+                )
+            return {"langfuse_public": langfuse_public, "spans": spans}
+        except Exception as exc:
+            logger.warning("Failed to fetch Langfuse observations for %s: %s", trace_id, exc)
+            return {"langfuse_public": None, "spans": []}
 
 
 tracer = ObservabilityTracer()
