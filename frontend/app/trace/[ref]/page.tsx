@@ -41,6 +41,130 @@ function JsonBlock({ label, data }: { label: string; data: unknown }) {
   );
 }
 
+function asRecord(val: unknown): Record<string, unknown> | null {
+  return val && typeof val === "object" && !Array.isArray(val)
+    ? (val as Record<string, unknown>)
+    : null;
+}
+
+function formatAttrVal(val: unknown): string {
+  if (val === null || val === undefined) return "null";
+  if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
+    return String(val);
+  }
+  return JSON.stringify(val);
+}
+
+function AgentConversationCard({ spans }: { spans: PublicTraceSpanOut[] }) {
+  const childSpans = spans.filter(
+    (s) => s.parent_observation_id !== null || /^\d{2}_/.test(s.name)
+  );
+  if (childSpans.length === 0) return null;
+
+  const hiddenMetaKeys = new Set([
+    "capability_index",
+    "agent_role",
+    "handoff_from",
+    "handoff_to",
+    "reasoning",
+  ]);
+
+  return (
+    <Card>
+      <div className="mb-3">
+        <h2 className="text-base font-bold text-slate-900">
+          Agent-to-Agent Conversation & Reasoning ({childSpans.length} Capabilities)
+        </h2>
+        <p className="text-xs text-slate-500">
+          Step-by-step handoffs, reasoning chains, and structured attributes recorded in Langfuse
+        </p>
+      </div>
+      <div className="space-y-3">
+        {childSpans.map((span, idx) => {
+          const meta = asRecord(span.metadata) ?? {};
+          const outObj = asRecord(span.output) ?? {};
+          const inObj = asRecord(span.input) ?? {};
+          const role =
+            typeof meta.agent_role === "string" ? meta.agent_role : span.name;
+          const fromAgent =
+            typeof meta.handoff_from === "string"
+              ? meta.handoff_from
+              : typeof inObj.handoff_from === "string"
+              ? inObj.handoff_from
+              : idx === 0
+              ? "Citizen Portal"
+              : "Previous Agent";
+          const toAgent =
+            typeof meta.handoff_to === "string"
+              ? meta.handoff_to
+              : typeof outObj.handoff_to === "string"
+              ? outObj.handoff_to
+              : "Next Agent";
+          const reasoning =
+            typeof outObj.reasoning === "string"
+              ? outObj.reasoning
+              : typeof meta.reasoning === "string"
+              ? meta.reasoning
+              : null;
+          const handoffMsg =
+            typeof outObj.handoff_message === "string"
+              ? outObj.handoff_message
+              : null;
+          const attrEntries = Object.entries(meta).filter(
+            ([k, v]) => !hiddenMetaKeys.has(k) && v !== null && v !== undefined && v !== ""
+          );
+
+          return (
+            <div
+              key={span.id || `${span.name}-${idx}`}
+              className="border border-slate-200 rounded-lg p-3 bg-white shadow-2xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-800">
+                    Capability #{typeof meta.capability_index === "number" ? meta.capability_index : idx + 1}
+                  </span>
+                  <span className="font-semibold text-sm text-slate-900">{role}</span>
+                  <Badge color="blue">{span.type}</Badge>
+                </div>
+                <span className="text-[11px] font-medium text-slate-500">
+                  {fromAgent} → {toAgent}
+                </span>
+              </div>
+
+              {handoffMsg && (
+                <p className="text-xs text-slate-800 bg-blue-50/70 border border-blue-100 rounded-md px-2.5 py-2 mt-2">
+                  <strong className="text-blue-900">Agent Handoff Message:</strong>{" "}
+                  {handoffMsg}
+                </p>
+              )}
+
+              {reasoning && (
+                <p className="text-xs text-slate-700 bg-amber-50/70 border border-amber-100 rounded-md px-2.5 py-2 mt-1.5">
+                  <strong className="text-amber-900">Reasoning:</strong> {reasoning}
+                </p>
+              )}
+
+              {attrEntries.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 mt-2">
+                  {attrEntries.map(([k, v]) => (
+                    <span
+                      key={k}
+                      className="text-[11px] bg-slate-100 text-slate-700 border border-slate-200 rounded px-2 py-0.5 font-mono"
+                    >
+                      {k}={formatAttrVal(v)}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </Card>
+  );
+}
+
 function SpanItem({ span, index }: { span: PublicTraceSpanOut; index: number }) {
   const [expanded, setExpanded] = useState(index === 0);
   const duration = formatDuration(span.start_time, span.end_time);
@@ -253,6 +377,11 @@ export default function PublicTracePage() {
                 </p>
               </div>
             </Card>
+
+            {/* 6-Agent Conversation & Reasoning View */}
+            {trace.langfuse_spans.length > 0 && (
+              <AgentConversationCard spans={trace.langfuse_spans} />
+            )}
 
             {/* Langfuse Spans Card */}
             <Card>

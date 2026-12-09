@@ -155,6 +155,9 @@ class GrievanceOut(BaseModel):
     ai_image_assessment: Optional[str] = None
     image_gps_lat: Optional[float] = None
     image_gps_lng: Optional[float] = None
+    image_authenticity_status: Optional[str] = None
+    image_fraud_risk: Optional[str] = None
+    image_authenticity_notes: Optional[str] = None
     langfuse_trace_id: Optional[str] = None
     langfuse_trace_url: Optional[str] = None
     created_at: datetime
@@ -333,6 +336,9 @@ class AgentProcessIn(BaseModel):
     ai_image_assessment: Optional[str] = None
     image_gps_lat: Optional[float] = None
     image_gps_lng: Optional[float] = None
+    image_authenticity_status: Optional[str] = None
+    image_fraud_risk: Optional[str] = None
+    image_authenticity_notes: Optional[str] = None
     citizen_confirmed: bool = False
 
 
@@ -356,6 +362,10 @@ class ImageAnalyzeOut(BaseModel):
     normalized_description: str
     ai_summary: str
     ai_image_assessment: str
+    image_authenticity_status: str = "UNVERIFIED_NO_EXIF"
+    image_fraud_risk: str = "LOW"
+    image_authenticity_notes: Optional[str] = None
+    reused_from_reference: Optional[str] = None
     missing_details: list[str]
     follow_up_question: Optional[str] = None
     ready_for_confirmation: bool

@@ -392,11 +392,10 @@ function OfficerWorkbenchContent({
             <button
               key={t.id}
               onClick={() => setTab(t.id)}
-              className={`py-2.5 border-b-2 font-medium whitespace-nowrap flex items-center gap-1.5 transition ${
-                tab === t.id
-                  ? "border-blue-400 text-white"
-                  : "border-transparent text-slate-400 hover:text-slate-200"
-              }`}
+              className={`py-2.5 border-b-2 font-medium whitespace-nowrap flex items-center gap-1.5 transition ${tab === t.id
+                ? "border-blue-400 text-white"
+                : "border-transparent text-slate-400 hover:text-slate-200"
+                }`}
             >
               {t.label}
               {"badge" in t && t.badge > 0 && (
@@ -525,9 +524,8 @@ function OfficerWorkbenchContent({
                           <tr
                             key={g.reference_number}
                             onClick={() => openDetail(g)}
-                            className={`cursor-pointer hover:bg-blue-50/60 transition ${
-                              g.is_sensitive ? "bg-red-50/60 border-l-4 border-l-red-500" : ""
-                            }`}
+                            className={`cursor-pointer hover:bg-blue-50/60 transition ${g.is_sensitive ? "bg-red-50/60 border-l-4 border-l-red-500" : ""
+                              }`}
                           >
                             <td className="px-3 py-2.5 font-mono font-semibold text-blue-700 whitespace-nowrap">
                               {g.reference_number}
@@ -644,8 +642,8 @@ function OfficerWorkbenchContent({
                           grp.confirmation_status === "Confirmed"
                             ? "green"
                             : grp.confirmation_status === "Rejected"
-                            ? "red"
-                            : "yellow"
+                              ? "red"
+                              : "yellow"
                         }
                       >
                         {grp.confirmation_status}
@@ -730,8 +728,8 @@ function OfficerWorkbenchContent({
                             a.alert_type === "BREACHED"
                               ? "red"
                               : a.alert_type === "CHRONIC_RECURRENCE"
-                              ? "purple"
-                              : "orange"
+                                ? "purple"
+                                : "orange"
                           }
                         >
                           {a.alert_type}
@@ -799,8 +797,8 @@ function OfficerWorkbenchContent({
                               d.avg_breach_rate > 0.5
                                 ? "red"
                                 : d.avg_breach_rate > 0.25
-                                ? "orange"
-                                : "green"
+                                  ? "orange"
+                                  : "green"
                             }
                           >
                             {(d.avg_breach_rate * 100).toFixed(0)}%
@@ -1037,6 +1035,43 @@ function OfficerWorkbenchContent({
                   <p className="text-slate-700 bg-white border rounded p-2">
                     {selected.ai_image_assessment || "Photo attached for officer review."}
                   </p>
+                  {selected.image_authenticity_status && (
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge
+                          color={
+                            selected.image_fraud_risk === "HIGH"
+                              ? "red"
+                              : selected.image_fraud_risk === "MEDIUM"
+                              ? "orange"
+                              : selected.image_authenticity_status === "VERIFIED_CAMERA"
+                              ? "green"
+                              : "yellow"
+                          }
+                        >
+                          {selected.image_authenticity_status === "SUSPECTED_AI_GENERATED"
+                            ? "🚨 Suspected AI-Generated Image"
+                            : selected.image_authenticity_status === "SUSPICIOUS_REUSED"
+                            ? "⚠️ Reused / Duplicate Photo"
+                            : selected.image_authenticity_status === "SUSPICIOUS_EDITED"
+                            ? "⚠️ Edited / Synthetic Signals"
+                            : selected.image_authenticity_status === "VERIFIED_CAMERA"
+                            ? "✓ Camera EXIF Verified"
+                            : "No Camera EXIF (Unverified)"}
+                        </Badge>
+                        {selected.image_fraud_risk && (
+                          <span className="text-[11px] font-semibold text-slate-600">
+                            Fraud Risk: {selected.image_fraud_risk}
+                          </span>
+                        )}
+                      </div>
+                      {selected.image_authenticity_notes && (
+                        <p className="text-[11px] text-slate-600 bg-white border rounded px-2 py-1">
+                          {selected.image_authenticity_notes}
+                        </p>
+                      )}
+                    </div>
+                  )}
                   {selected.is_identity_hiding ? (
                     <Badge color="purple">📍 EXIF GPS [REDACTED]</Badge>
                   ) : selected.image_gps_lat != null && selected.image_gps_lng != null ? (

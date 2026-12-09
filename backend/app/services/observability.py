@@ -8,8 +8,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-import httpx
-
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -49,21 +47,20 @@ def _redact_trace_payload(value: Any, identity_hiding: bool) -> Any:
         return [_redact_trace_payload(item, identity_hiding) for item in value]
     return value
 
-try:
-    from langfuse import Langfuse, propagate_attributes
-except ImportError:  # pragma: no cover
-    Langfuse = None  # type: ignore[assignment]
-    propagate_attributes = None  # type: ignore[assignment]
-
-
 @dataclass
 class TraceSpanRecord:
-    """Structured span record returned in API responses / local fallback."""
+    """Structured span record returned in API responses / Langfuse conversation traces."""
 
     name: str
     as_type: str
     input_summary: dict[str, Any]
     output_summary: dict[str, Any]
+    capability_index: Optional[int] = None
+    agent_role: Optional[str] = None
+    handoff_from: Optional[str] = None
+    handoff_to: Optional[str] = None
+    reasoning: Optional[str] = None
+    attributes: dict[str, Any] = field(default_factory=dict)
     timestamp: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
@@ -73,22 +70,43 @@ class ObservabilityTracer:
     """Langfuse v5 wrapper ensuring one public, structured trace per grievance."""
 
     def __init__(self) -> None:
-        self._client: Optional[Any] = None
+        self._client_instance: Optional[Any] = None
+        self._client_initialized: bool = False
+        self._propagate_attributes: Optional[Any] = None
+
+    def _ensure_client(self) -> Optional[Any]:
+        if self._client_initialized:
+            return self._client_instance
+        self._client_initialized = True
         if (
             settings.langfuse_enabled
-            and Langfuse is not None
             and settings.langfuse_public_key
             and settings.langfuse_secret_key
         ):
-            self._client = Langfuse(
-                public_key=settings.langfuse_public_key,
-                secret_key=settings.langfuse_secret_key,
-                host=settings.langfuse_host,
-            )
+            try:
+                from langfuse import Langfuse, propagate_attributes
+
+                self._propagate_attributes = propagate_attributes
+                self._client_instance = Langfuse(
+                    public_key=settings.langfuse_public_key,
+                    secret_key=settings.langfuse_secret_key,
+                    host=settings.langfuse_host,
+                    timeout=15,
+                )
+            except ImportError:  # pragma: no cover
+                self._client_instance = None
+            except Exception as exc:
+                logger.warning("Langfuse initialization failed; using local fallback: %s", exc)
+                self._client_instance = None
+        return self._client_instance
+
+    @property
+    def _client(self) -> Optional[Any]:
+        return self._ensure_client()
 
     @property
     def is_live(self) -> bool:
-        return self._client is not None
+        return self._ensure_client() is not None
 
     def record_grievance_pipeline_trace(
         self,
@@ -100,67 +118,159 @@ class ObservabilityTracer:
         is_identity_hiding: bool,
         spans: list[TraceSpanRecord],
         final_output: dict[str, Any],
+        root_input_summary: Optional[dict[str, Any]] = None,
+        trace_attributes: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         """
-        Emit one complete trace per grievance covering:
-        Intake Agent -> RAG Retrieval -> Policy Agent -> Decision -> Action/Webhook.
+        Emit one complete multi-agent conversation trace per grievance covering all 6 capabilities:
+        Intake -> RAG -> Policy Gate -> Decision -> Action Dispatch -> Duplicate & SLA Intelligence.
         Excludes complainant PII and private chain-of-thought.
         """
         trace_id = f"hf-{reference_number.lower()}-{uuid.uuid4().hex[:8]}"
         trace_url: Optional[str] = None
         mode = "local_dry_run"
 
-        safe_metadata = {
+        safe_metadata: dict[str, Any] = {
             "reference_number": reference_number,
             "language": language,
             "category_id": category_id,
             "is_sensitive": is_sensitive,
             "is_identity_hiding": is_identity_hiding,
             "privacy_mode": "REDACTED" if is_identity_hiding else "STANDARD",
+            "capabilities_executed": len(spans),
+        }
+        if trace_attributes:
+            safe_metadata.update(_redact_trace_payload(trace_attributes, is_identity_hiding))
+
+        conversation_turns = []
+        for idx, s in enumerate(spans, start=1):
+            turn_num = s.capability_index or idx
+            clean_in = _redact_trace_payload(s.input_summary, is_identity_hiding)
+            clean_out = _redact_trace_payload(s.output_summary, is_identity_hiding)
+            clean_attrs = _redact_trace_payload(s.attributes, is_identity_hiding)
+            conversation_turns.append(
+                {
+                    "turn": turn_num,
+                    "span": s.name,
+                    "agent_role": s.agent_role or s.name,
+                    "from": s.handoff_from or ("Citizen" if turn_num == 1 else "Previous Agent"),
+                    "to": s.handoff_to or "Next Agent",
+                    "received": clean_in.get("handoff_message") if isinstance(clean_in, dict) else None,
+                    "message": clean_out.get("handoff_message") if isinstance(clean_out, dict) else None,
+                    "reasoning": s.reasoning,
+                    "attributes": clean_attrs,
+                    "output": clean_out,
+                }
+            )
+
+        safe_root_input = _redact_trace_payload(
+            {
+                "reference_number": reference_number,
+                "language": language,
+                "category_id": category_id,
+                "capabilities": [t["agent_role"] for t in conversation_turns],
+                **(root_input_summary or {}),
+            },
+            is_identity_hiding,
+        )
+        safe_root_output = _redact_trace_payload(
+            {
+                **final_output,
+                "agent_conversation": conversation_turns,
+                "reasoning_chain": [
+                    f"#{t['turn']} {t['agent_role']}: {t['reasoning']}"
+                    for t in conversation_turns
+                    if t.get("reasoning")
+                ],
+            },
+            is_identity_hiding,
+        )
+
+        # OpenTelemetry / Langfuse propagate_attributes expects flat string metadata values
+        otlp_metadata = {
+            str(k): str(v)[:200]
+            for k, v in safe_metadata.items()
+            if v is not None
         }
 
-        if self._client is not None:
+        client = self._ensure_client()
+        if client is not None:
             try:
-                with self._client.start_as_current_observation(
+                with client.start_as_current_observation(
                     name=f"grievance-redressal:{reference_number}",
                     as_type="chain",
-                    input={"reference_number": reference_number, "language": language},
+                    input=safe_root_input,
+                    output=safe_root_output,
                     metadata=safe_metadata,
                 ) as root_span:
-                    self._client.set_current_trace_as_public()
+                    client.set_current_trace_as_public()
                     if hasattr(root_span, "set_trace_as_public"):
                         root_span.set_trace_as_public()
-                    tags = ["grievance-redressal", f"lang:{language}", f"cat:{category_id}"]
+                    tags = [
+                        "grievance-redressal",
+                        f"lang:{language}",
+                        f"cat:{category_id}",
+                        f"capabilities:{len(spans)}",
+                    ]
                     if is_sensitive:
                         tags.append("sensitive")
 
-                    if propagate_attributes is not None:
-                        with propagate_attributes(tags=tags):
-                            for s in spans:
-                                with self._client.start_as_current_observation(
-                                    name=s.name,
-                                    as_type=s.as_type,
-                                    input=s.input_summary,
-                                    output=s.output_summary,
-                                ) as child_span:
-                                    child_span.set_trace_as_public()
-                    else:
-                        for s in spans:
-                            with self._client.start_as_current_observation(
+                    def _emit_child_spans() -> None:
+                        for idx, s in enumerate(spans, start=1):
+                            turn_num = s.capability_index or idx
+                            span_in = _redact_trace_payload(
+                                {
+                                    "handoff_from": s.handoff_from,
+                                    "received_context": s.input_summary,
+                                },
+                                is_identity_hiding,
+                            )
+                            span_out = _redact_trace_payload(
+                                {
+                                    "handoff_to": s.handoff_to,
+                                    "reasoning": s.reasoning,
+                                    **s.output_summary,
+                                },
+                                is_identity_hiding,
+                            )
+                            span_meta = _redact_trace_payload(
+                                {
+                                    "capability_index": turn_num,
+                                    "agent_role": s.agent_role or s.name,
+                                    "handoff_from": s.handoff_from,
+                                    "handoff_to": s.handoff_to,
+                                    "reasoning": s.reasoning,
+                                    **s.attributes,
+                                },
+                                is_identity_hiding,
+                            )
+                            with client.start_as_current_observation(
                                 name=s.name,
                                 as_type=s.as_type,
-                                input=s.input_summary,
-                                output=s.output_summary,
+                                input=span_in,
+                                output=span_out,
+                                metadata=span_meta,
                             ) as child_span:
                                 child_span.set_trace_as_public()
 
-                    root_span.update(output=final_output)
-                    live_trace_id = self._client.get_current_trace_id()
+                    if self._propagate_attributes is not None:
+                        with self._propagate_attributes(
+                            session_id=reference_number,
+                            trace_name=f"grievance-redressal:{reference_number}",
+                            tags=tags,
+                            metadata=otlp_metadata,
+                        ):
+                            _emit_child_spans()
+                    else:
+                        _emit_child_spans()
+
+                    root_span.update(output=safe_root_output, metadata=safe_metadata)
+                    live_trace_id = client.get_current_trace_id()
                     if live_trace_id:
                         trace_id = live_trace_id
-                    trace_url = self._client.get_trace_url(trace_id=trace_id)
+                    trace_url = client.get_trace_url(trace_id=trace_id)
 
-                self._client.flush()
+                client.flush()
                 mode = "langfuse_live"
             except Exception as exc:
                 logger.warning("Langfuse trace upload failed; falling back to local dry run: %s", exc)
@@ -172,15 +282,22 @@ class ObservabilityTracer:
             "trace_id": trace_id,
             "trace_url": trace_url,
             "mode": mode,
+            "conversation": conversation_turns,
             "spans": [
                 {
+                    "capability_index": s.capability_index or idx,
                     "name": s.name,
                     "as_type": s.as_type,
-                    "input": s.input_summary,
-                    "output": s.output_summary,
+                    "agent_role": s.agent_role,
+                    "handoff_from": s.handoff_from,
+                    "handoff_to": s.handoff_to,
+                    "reasoning": s.reasoning,
+                    "attributes": _redact_trace_payload(s.attributes, is_identity_hiding),
+                    "input": _redact_trace_payload(s.input_summary, is_identity_hiding),
+                    "output": _redact_trace_payload(s.output_summary, is_identity_hiding),
                     "timestamp": s.timestamp,
                 }
-                for s in spans
+                for idx, s in enumerate(spans, start=1)
             ],
         }
 
@@ -228,11 +345,17 @@ class ObservabilityTracer:
 
         url = f"{settings.langfuse_host.rstrip('/')}/api/public/v2/observations"
         try:
+            import httpx
+
             res = httpx.get(
                 url,
-                params={"traceId": trace_id, "limit": 50},
+                params={
+                    "traceId": trace_id,
+                    "limit": 50,
+                    "fields": "core,basic,io,metadata",
+                },
                 auth=(settings.langfuse_public_key, settings.langfuse_secret_key),
-                timeout=6.0,
+                timeout=8.0,
             )
             if res.status_code != 200:
                 logger.warning(
@@ -247,10 +370,29 @@ class ObservabilityTracer:
 
             langfuse_public: Optional[bool] = None
             spans: list[dict[str, Any]] = []
+            def _maybe_parse_json(val: Any) -> Any:
+                if isinstance(val, str):
+                    stripped = val.strip()
+                    if stripped.startswith(("{", "[")):
+                        try:
+                            import json
+
+                            return json.loads(stripped)
+                        except Exception:
+                            return val
+                return val
+
             for item in raw_items:
                 if isinstance(item.get("public"), bool):
                     if item.get("isRootObservation") or langfuse_public is None:
                         langfuse_public = item.get("public")
+                raw_meta = item.get("metadata")
+                if isinstance(raw_meta, dict):
+                    raw_meta = {
+                        k: v
+                        for k, v in raw_meta.items()
+                        if not str(k).startswith(("scope.", "resourceAttributes."))
+                    }
                 spans.append(
                     {
                         "id": str(item.get("id") or ""),
@@ -261,9 +403,13 @@ class ObservabilityTracer:
                         "start_time": item.get("startTime"),
                         "end_time": item.get("endTime"),
                         "public": item.get("public"),
-                        "input": _redact_trace_payload(item.get("input"), identity_hiding),
-                        "output": _redact_trace_payload(item.get("output"), identity_hiding),
-                        "metadata": _redact_trace_payload(item.get("metadata"), identity_hiding),
+                        "input": _redact_trace_payload(
+                            _maybe_parse_json(item.get("input")), identity_hiding
+                        ),
+                        "output": _redact_trace_payload(
+                            _maybe_parse_json(item.get("output")), identity_hiding
+                        ),
+                        "metadata": _redact_trace_payload(raw_meta, identity_hiding),
                     }
                 )
             return {"langfuse_public": langfuse_public, "spans": spans}

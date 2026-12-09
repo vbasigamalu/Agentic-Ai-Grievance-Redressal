@@ -6,13 +6,14 @@ import argparse
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
-import chromadb
 from rapidfuzz import fuzz, process, utils
-from sentence_transformers import SentenceTransformer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+
+if TYPE_CHECKING:  # pragma: no cover
+    from sentence_transformers import SentenceTransformer
 
 from app.config import settings
 from app.db.database import SessionLocal, init_db
@@ -31,12 +32,25 @@ EVIDENCE_DISCLAIMER = (
 )
 
 
+_EMBEDDING_MODEL_READY = False
+
+
+def is_embedding_model_ready() -> bool:
+    """Return True once the SentenceTransformer model is already warm in memory."""
+    return _EMBEDDING_MODEL_READY
+
+
 @lru_cache(maxsize=1)
-def _load_embedding_model(model_name: str) -> SentenceTransformer:
+def _load_embedding_model(model_name: str) -> "SentenceTransformer":
+    global _EMBEDDING_MODEL_READY
+    from sentence_transformers import SentenceTransformer
+
     try:
-        return SentenceTransformer(model_name, local_files_only=True)
+        model = SentenceTransformer(model_name, local_files_only=True)
     except Exception:
-        return SentenceTransformer(model_name)
+        model = SentenceTransformer(model_name)
+    _EMBEDDING_MODEL_READY = True
+    return model
 
 
 def _extract_known_talukas(db: Session) -> list[str]:
@@ -188,6 +202,8 @@ class RagService:
         persist_dir: Optional[str] = None,
         embedding_model_name: Optional[str] = None,
     ) -> None:
+        import chromadb
+
         self.persist_dir = str(persist_dir or settings.chroma_persist_dir)
         self.embedding_model_name = embedding_model_name or settings.embedding_model
         Path(self.persist_dir).mkdir(parents=True, exist_ok=True)
@@ -402,7 +418,28 @@ class RagService:
         query_text: str,
         top_k: int = 3,
     ) -> list[dict[str, Any]]:
-        """Retrieve top-k semantic category candidates from Category Master."""
+        """Retrieve top-k semantic category candidates (fast RapidFuzz fallback while model warms)."""
+        if not _EMBEDDING_MODEL_READY:
+            category_rows = list(db.scalars(select(GrievanceCategoryMaster)).all())
+            scored: list[tuple[float, GrievanceCategoryMaster]] = []
+            for c in category_rows:
+                label = f"{c.category} {c.subcategory} {c.policy_note}"
+                score = fuzz.token_set_ratio(query_text, label) / 100.0
+                scored.append((round(min(0.95, max(0.35, score)), 4), c))
+            scored.sort(key=lambda item: item[0], reverse=True)
+            return [
+                {
+                    "category_id": c.category_id,
+                    "category": c.category,
+                    "subcategory": c.subcategory,
+                    "responsible_department_id": c.responsible_department_id,
+                    "similarity_score": sim,
+                    "sensitive": bool(c.sensitive),
+                    "identity_hiding": bool(c.identity_hiding),
+                }
+                for sim, c in scored[:top_k]
+            ]
+
         cat_col = self._get_or_create_collection(CATEGORY_COLLECTION)
         if cat_col.count() == 0:
             self.index_from_db(db)

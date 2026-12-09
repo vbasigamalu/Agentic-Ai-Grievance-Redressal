@@ -55,6 +55,10 @@ def init_db() -> None:
             "ai_image_assessment": "TEXT",
             "image_gps_lat": "FLOAT",
             "image_gps_lng": "FLOAT",
+            "image_phash": "VARCHAR(32)",
+            "image_authenticity_status": "VARCHAR(32)",
+            "image_fraud_risk": "VARCHAR(16)",
+            "image_authenticity_notes": "TEXT",
         }
         with engine.begin() as conn:
             for col_name, col_type in migrations.items():

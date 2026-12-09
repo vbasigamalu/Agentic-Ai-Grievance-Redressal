@@ -399,4 +399,141 @@ def test_tts_speak_summary_endpoint_and_voice_selection(phase6_client: TestClien
         mock_synth.assert_awaited_once()
 
 
+def _make_textured_png(ai_comment: str | None = None) -> bytes:
+    from PIL import PngImagePlugin
+
+    img = Image.new("RGB", (64, 64))
+    for y in range(64):
+        for x in range(64):
+            img.putpixel((x, y), ((x * 7 + y * 3) % 256, (x * 5 + y * 11) % 256, (x + y * 13) % 256))
+    buf = BytesIO()
+    if ai_comment:
+        meta = PngImagePlugin.PngInfo()
+        meta.add_text("parameters", ai_comment)
+        img.save(buf, format="PNG", pnginfo=meta)
+    else:
+        img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_ai_generated_and_reused_image_detection_holds_for_human_review(
+    phase6_client: TestClient, tmp_path
+):
+    from app.config import settings as real_settings
+    from app.services.vision import _VisionAssessmentSchema
+
+    test_settings = replace(real_settings, upload_dir=str(tmp_path))
+
+    # 1. AI-generated metadata signature -> SUSPECTED_AI_GENERATED (HIGH risk) + Policy Gate Hold
+    ai_png = _make_textured_png("pothole road\nSteps: 20, Sampler: Euler a, ComfyUI")
+    high_conf_parsed = _VisionAssessmentSchema(
+        category_id="C001",
+        confidence=0.95,
+        normalized_description="Damaged road pothole.",
+        visual_observation="Synthetic-looking asphalt crater.",
+        visible_location_text=None,
+        urgency="HIGH",
+        sentiment="CONCERNED",
+        affected_population_estimate=20,
+        is_real_camera_photo=False,
+        suspected_ai_generated=True,
+        authenticity_reason="Plastic lighting texture typical of generative AI.",
+    )
+
+    with patch("app.services.vision.settings", test_settings), patch(
+        "app.api.routes.settings", test_settings
+    ), patch(
+        "app.services.vision.llm_client.generate_vision_structured",
+        return_value=(high_conf_parsed, "ollama", "qwen2.5vl:7b", None),
+    ):
+        res_ai = phase6_client.post(
+            "/api/intake/analyze-image",
+            files={"image": ("fake_ai.png", ai_png, "image/png")},
+            data={"caption": "Road damage in Bhokar"},
+        )
+        assert res_ai.status_code == 200, res_ai.text
+        ai_data = res_ai.json()
+        assert ai_data["image_authenticity_status"] == "SUSPECTED_AI_GENERATED"
+        assert ai_data["image_fraud_risk"] == "HIGH"
+        assert ai_data["confidence"] <= 0.58
+        assert "AI generator provenance" in (ai_data["image_authenticity_notes"] or "")
+
+        proc_ai = phase6_client.post(
+            "/api/agents/process",
+            json={
+                "raw_input": "Road damage in Bhokar",
+                "language": "en",
+                "category_id": "C001",
+                "normalized_description": ai_data["normalized_description"],
+                "confidence": 0.95,  # Even if caller passes high confidence, Policy Gate must hold!
+                "broad_location_taluka": "Bhokar",
+                "broad_location_locality": "Main Road",
+                "attachment_filename": ai_data["attachment_filename"],
+                "ai_image_assessment": ai_data["ai_image_assessment"],
+                "image_authenticity_status": ai_data["image_authenticity_status"],
+                "image_fraud_risk": ai_data["image_fraud_risk"],
+                "image_authenticity_notes": ai_data["image_authenticity_notes"],
+                "citizen_confirmed": True,
+            },
+        )
+        assert proc_ai.status_code == 201, proc_ai.text
+        proc_json = proc_ai.json()
+        assert proc_json["grievance"]["status"] == "Pending Human Review"
+        assert "RULE_IMAGE_AUTHENTICITY_HOLD" in proc_json["policy_decision"]["policy_rule_applied"]
+        assert proc_json["grievance"]["image_authenticity_status"] == "SUSPECTED_AI_GENERATED"
+
+    # 2. Reusing the same photo on another complaint -> SUSPICIOUS_REUSED (HIGH risk)
+    reused_png = _make_textured_png(None)
+    normal_parsed = _VisionAssessmentSchema(
+        category_id="C001",
+        confidence=0.91,
+        normalized_description="Road damage photo.",
+        visual_observation="Road damage visible.",
+        visible_location_text=None,
+        urgency="MEDIUM",
+        sentiment="CONCERNED",
+        affected_population_estimate=10,
+        is_real_camera_photo=True,
+        suspected_ai_generated=False,
+    )
+    with patch("app.services.vision.settings", test_settings), patch(
+        "app.api.routes.settings", test_settings
+    ), patch(
+        "app.services.vision.llm_client.generate_vision_structured",
+        return_value=(normal_parsed, "ollama", "qwen2.5vl:7b", None),
+    ):
+        res_dup = phase6_client.post(
+            "/api/intake/analyze-image",
+            files={"image": ("reupload.png", reused_png, "image/png")},
+            data={"caption": "Another fake road complaint in Bhokar"},
+        )
+        assert res_dup.status_code == 200, res_dup.text
+        dup_data = res_dup.json()
+        assert dup_data["image_authenticity_status"] == "SUSPICIOUS_REUSED"
+        assert dup_data["image_fraud_risk"] == "HIGH"
+        assert dup_data["reused_from_reference"] == proc_json["grievance"]["reference_number"]
+
+        proc_dup = phase6_client.post(
+            "/api/agents/process",
+            json={
+                "raw_input": "Duplicate photo fraud test in Bhokar",
+                "language": "en",
+                "category_id": "C001",
+                "normalized_description": dup_data["normalized_description"],
+                "confidence": 0.91,
+                "broad_location_taluka": "Bhokar",
+                "broad_location_locality": "Main Road",
+                "attachment_filename": dup_data["attachment_filename"],
+                "ai_image_assessment": dup_data["ai_image_assessment"],
+                "image_authenticity_status": dup_data["image_authenticity_status"],
+                "image_fraud_risk": dup_data["image_fraud_risk"],
+                "image_authenticity_notes": dup_data["image_authenticity_notes"],
+                "citizen_confirmed": True,
+            },
+        )
+        assert proc_dup.status_code == 201, proc_dup.text
+        assert proc_dup.json()["grievance"]["status"] == "Pending Human Review"
+        assert "RULE_IMAGE_AUTHENTICITY_HOLD" in proc_dup.json()["policy_decision"]["policy_rule_applied"]
+
+
 

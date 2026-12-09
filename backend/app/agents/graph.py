@@ -7,7 +7,6 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, TypedDict
 
-from langgraph.graph import END, START, StateGraph
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -28,6 +27,7 @@ from app.services.policy_gate import PolicyDecision, evaluate_policy_gate
 from app.services.priority import compute_holistic_priority
 from app.services.rag import RagService
 from app.services.sla_predictor import evaluate_grievance_sla_and_recurrence
+from app.services.vision import compute_saved_image_dhash, find_reused_image_reference
 from app.services.webhook_dispatcher import dispatch_external_webhook, format_citizen_email
 
 
@@ -53,6 +53,10 @@ class GrievanceWorkflowState(TypedDict, total=False):
     ai_image_assessment: Optional[str]
     image_gps_lat: Optional[float]
     image_gps_lng: Optional[float]
+    image_phash: Optional[str]
+    image_authenticity_status: Optional[str]
+    image_fraud_risk: Optional[str]
+    image_authenticity_notes: Optional[str]
     citizen_confirmed: bool
 
     # Computed intermediate states
@@ -115,22 +119,89 @@ def run_grievance_graph(
                 "llm_model_used": state.get("llm_model_used", "intake-agent-v1"),
             }
 
+        # Server-side tamper-proof dHash + reuse check for attached photo
+        img_hash = compute_saved_image_dhash(state.get("attachment_filename"))
+        if img_hash:
+            update["image_phash"] = img_hash
+            prior_ref = find_reused_image_reference(db, img_hash)
+            if prior_ref and state.get("image_authenticity_status") not in {
+                "SUSPECTED_AI_GENERATED",
+                "SUSPICIOUS_REUSED",
+            }:
+                update["image_authenticity_status"] = "SUSPICIOUS_REUSED"
+                update["image_fraud_risk"] = "HIGH"
+                existing_note = (state.get("image_authenticity_notes") or "").strip()
+                reuse_note = f"Near-identical image already submitted under {prior_ref}"
+                update["image_authenticity_notes"] = (
+                    f"{reuse_note}; {existing_note}" if existing_note else reuse_note
+                )
+
+        intake_lang = update.get("language", state.get("language", "en"))
+        intake_cat = update.get("category_id", state.get("category_id", ""))
+        intake_conf = float(update.get("confidence", state.get("confidence", 0.7)) or 0.7)
+        intake_urg = update.get("urgency", state.get("urgency", "MEDIUM"))
+        intake_sent = update.get("ai_sentiment", state.get("ai_sentiment", "CONCERNED"))
+        intake_taluka = update.get("broad_location_taluka", state.get("broad_location_taluka", ""))
+        intake_auth = update.get("image_authenticity_status", state.get("image_authenticity_status"))
+        intake_risk = update.get("image_fraud_risk", state.get("image_fraud_risk"))
+        intake_provider = update["llm_provider_used"]
+        intake_model = update["llm_model_used"]
+
         spans.append(
             TraceSpanRecord(
-                name="intake_agent.structure_and_confirm",
+                capability_index=1,
+                name="01_intake_agent.multilingual_and_vision",
                 as_type="agent",
-                input_summary={
-                    "language": update.get("language", state.get("language")),
-                    "citizen_confirmed": True,
-                    "taluka": update.get("broad_location_taluka", state.get("broad_location_taluka")),
+                agent_role="Multilingual & Multimodal Intake Agent",
+                handoff_from="Citizen Portal",
+                handoff_to="02. RAG Precedent Retrieval Agent",
+                reasoning=(
+                    f"Normalized {intake_lang.upper()} citizen input using {intake_provider}:{intake_model} "
+                    f"into category={intake_cat} (confidence={intake_conf:.2f}), urgency={intake_urg}, "
+                    f"sentiment={intake_sent}, taluka={intake_taluka or 'Unspecified'}. "
+                    + (
+                        f"Attached photo authenticity={intake_auth} (fraud_risk={intake_risk or 'LOW'})."
+                        if state.get("attachment_filename")
+                        else "Text/voice complaint without photo attachment."
+                    )
+                ),
+                attributes={
+                    "provider": intake_provider,
+                    "model": intake_model,
+                    "language": intake_lang,
+                    "category_id": intake_cat,
+                    "confidence": round(intake_conf, 4),
+                    "urgency": intake_urg,
+                    "sentiment": intake_sent,
                     "has_image": bool(state.get("attachment_filename")),
                     "has_exif_gps": state.get("image_gps_lat") is not None,
+                    "image_authenticity_status": intake_auth or "NONE",
+                    "image_fraud_risk": intake_risk or "NONE",
+                },
+                input_summary={
+                    "handoff_message": (
+                        f"Citizen confirmed {intake_lang.upper()} grievance draft for structuring and triage."
+                    ),
+                    "language": intake_lang,
+                    "citizen_confirmed": True,
+                    "taluka": intake_taluka,
+                    "has_image": bool(state.get("attachment_filename")),
+                    "has_exif_gps": state.get("image_gps_lat") is not None,
+                    "image_authenticity_status": intake_auth,
                 },
                 output_summary={
-                    "proposed_category_id": update.get("category_id", state.get("category_id")),
-                    "confidence": update.get("confidence", state.get("confidence")),
-                    "urgency": update.get("urgency", state.get("urgency")),
-                    "provider": update["llm_provider_used"],
+                    "handoff_message": (
+                        f"Structured complaint in {intake_taluka or 'district'} under {intake_cat} "
+                        f"(conf={intake_conf:.2f}, urgency={intake_urg}). Asking RAG Agent for similar historical precedents."
+                    ),
+                    "proposed_category_id": intake_cat,
+                    "confidence": round(intake_conf, 4),
+                    "urgency": intake_urg,
+                    "sentiment": intake_sent,
+                    "taluka": intake_taluka,
+                    "provider": intake_provider,
+                    "image_authenticity_status": intake_auth,
+                    "image_fraud_risk": intake_risk,
                 },
             )
         )
@@ -144,19 +215,56 @@ def run_grievance_graph(
             top_k=5,
             taluka=state.get("broad_location_taluka"),
         )
+        results = rag_res.get("results", [])
+        top_id = results[0]["grievance_id"] if results else "NONE"
+        top_score = results[0]["similarity_score"] if results else 0.0
         spans = list(state.get("spans", []))
         spans.append(
             TraceSpanRecord(
-                name="rag_retrieval.case_memory",
+                capability_index=2,
+                name="02_rag_agent.historical_precedent_retrieval",
                 as_type="retriever",
+                agent_role="RAG Historical Precedent Agent",
+                handoff_from="01. Multilingual & Multimodal Intake Agent",
+                handoff_to="03. Deterministic Policy Gatekeeper Agent",
+                reasoning=(
+                    f"Queried ChromaDB with paraphrase-multilingual-MiniLM-L12-v2 for taluka={state.get('broad_location_taluka')}. "
+                    f"Retrieved {len(results)} supporting historical cases (top={top_id}, similarity={top_score}). "
+                    "Flagged evidence_only=True so Grievance Category Master policy rules strictly govern closure."
+                ),
+                attributes={
+                    "vector_store": "chromadb",
+                    "embedding_model": "paraphrase-multilingual-MiniLM-L12-v2",
+                    "evidence_only": True,
+                    "retrieved_count": len(results),
+                    "top_case_id": top_id,
+                    "top_similarity": top_score,
+                },
                 input_summary={
+                    "handoff_message": (
+                        f"Retrieve top 5 multilingual precedents for category {state.get('category_id')} in {state.get('broad_location_taluka')}."
+                    ),
                     "taluka": state.get("broad_location_taluka"),
+                    "category_id": state.get("category_id"),
                     "top_k": 5,
                 },
                 output_summary={
+                    "handoff_message": (
+                        f"Retrieved {len(results)} historical precedents (top match {top_id} at {top_score}). "
+                        f"Forwarding evidence + confidence={state.get('confidence')} to Policy Gatekeeper for deterministic rule check."
+                    ),
                     "evidence_only": True,
-                    "retrieved_case_ids": [r["grievance_id"] for r in rag_res["results"]],
-                    "top_scores": [r["similarity_score"] for r in rag_res["results"]],
+                    "retrieved_count": len(results),
+                    "retrieved_case_ids": [r["grievance_id"] for r in results],
+                    "top_scores": [r["similarity_score"] for r in results],
+                    "precedent_resolutions": [
+                        {
+                            "grievance_id": r["grievance_id"],
+                            "similarity_score": r["similarity_score"],
+                            "resolution_text": str(r.get("resolution_text", ""))[:140],
+                        }
+                        for r in results[:2]
+                    ],
                 },
             )
         )
@@ -174,6 +282,8 @@ def run_grievance_graph(
         decision: PolicyDecision = evaluate_policy_gate(
             cat,
             confidence=float(state["confidence"]),
+            image_authenticity_status=state.get("image_authenticity_status"),
+            image_fraud_risk=state.get("image_fraud_risk"),
         )
         policy_dict = {
             "decision": decision.decision,
@@ -188,22 +298,51 @@ def run_grievance_graph(
             "default_priority": decision.default_priority,
             "is_sensitive": decision.is_sensitive,
             "is_identity_hiding": decision.is_identity_hiding,
+            "category": cat.category,
+            "subcategory": cat.subcategory,
         }
         spans = list(state.get("spans", []))
         spans.append(
             TraceSpanRecord(
-                name="policy_agent.category_master_gate",
+                capability_index=3,
+                name="03_policy_agent.deterministic_category_gate",
                 as_type="guardrail",
+                agent_role="Deterministic Policy Gatekeeper Agent",
+                handoff_from="02. RAG Historical Precedent Agent",
+                handoff_to="04. Prioritization & Routing Decision Agent",
+                reasoning=decision.reason,
+                attributes={
+                    "policy_rule_applied": decision.policy_rule_applied,
+                    "decision": decision.decision,
+                    "auto_resolve_allowed": decision.auto_resolve_allowed,
+                    "is_sensitive": decision.is_sensitive,
+                    "is_identity_hiding": decision.is_identity_hiding,
+                    "redact_identity": decision.redact_identity,
+                    "sla_days": decision.sla_days,
+                    "department_id": decision.responsible_department_id,
+                },
                 input_summary={
+                    "handoff_message": (
+                        f"Evaluate Category Master rules for {state['category_id']} (conf={state['confidence']}, "
+                        f"photo_status={state.get('image_authenticity_status') or 'NONE'})."
+                    ),
                     "category_id": state["category_id"],
                     "confidence": state["confidence"],
+                    "image_authenticity_status": state.get("image_authenticity_status"),
+                    "image_fraud_risk": state.get("image_fraud_risk"),
                 },
                 output_summary={
+                    "handoff_message": (
+                        f"Policy Gate verdict: {decision.decision} ({decision.initial_status}) under {decision.policy_rule_applied}. "
+                        f"Identity redaction={'ON' if decision.redact_identity else 'OFF'}. Passing to Decision Agent for priority & routing."
+                    ),
                     "decision": decision.decision,
+                    "initial_status": decision.initial_status,
                     "policy_rule_applied": decision.policy_rule_applied,
                     "is_sensitive": decision.is_sensitive,
                     "is_identity_hiding": decision.is_identity_hiding,
                     "redact_identity": decision.redact_identity,
+                    "sla_days": decision.sla_days,
                 },
             )
         )
@@ -211,10 +350,11 @@ def run_grievance_graph(
 
     def decision_node(state: GrievanceWorkflowState) -> GrievanceWorkflowState:
         pol = state["policy_decision"]
+        pop_est = int(state.get("affected_population_estimate", 1))
         prio_info = compute_holistic_priority(
             severity_label=pol["default_priority"],
             urgency=state.get("urgency", pol["default_priority"]),
-            affected_population_estimate=int(state.get("affected_population_estimate", 1)),
+            affected_population_estimate=pop_est,
         )
         prio_score = prio_info["priority_score"]
         prio_label = prio_info["priority_label"]
@@ -226,7 +366,8 @@ def run_grievance_graph(
             resolution_actor = "NOT_RESOLVED"
             reason = (
                 f"Routed to HUMAN_REVIEW under {pol['policy_rule_applied']}. "
-                f"Priority={prio_label} ({prio_score})."
+                f"Priority={prio_label} ({prio_score}) from severity={pol['default_priority']}, "
+                f"urgency={state.get('urgency')}, affected_population={pop_est}."
             )
         else:
             final_status = "Auto-Resolved"
@@ -238,23 +379,50 @@ def run_grievance_graph(
             resolution_actor = AI_ACTOR
             reason = (
                 f"Approved for automated workflow under {pol['policy_rule_applied']}. "
-                f"Priority={prio_label} ({prio_score})."
+                f"Priority={prio_label} ({prio_score}) from severity={pol['default_priority']}, "
+                f"urgency={state.get('urgency')}, affected_population={pop_est}."
             )
 
         spans = list(state.get("spans", []))
         spans.append(
             TraceSpanRecord(
-                name="decision_agent.route_and_prioritize",
+                capability_index=4,
+                name="04_decision_agent.prioritize_and_route",
                 as_type="evaluator",
+                agent_role="Prioritization & Routing Decision Agent",
+                handoff_from="03. Deterministic Policy Gatekeeper Agent",
+                handoff_to="05. Work-Order & Notification Dispatch Agent",
+                reasoning=reason,
+                attributes={
+                    "priority_label": prio_label,
+                    "priority_score": prio_score,
+                    "final_status": final_status,
+                    "resolution_actor": resolution_actor,
+                    "department_id": pol["responsible_department_id"],
+                    "sla_days": pol["sla_days"],
+                    "affected_population": pop_est,
+                },
                 input_summary={
+                    "handoff_message": (
+                        f"Compute holistic priority and final workflow status for {pol['decision']} verdict."
+                    ),
                     "policy_decision": pol["decision"],
-                    "affected_population": state.get("affected_population_estimate", 1),
+                    "default_priority": pol["default_priority"],
+                    "urgency": state.get("urgency"),
+                    "affected_population": pop_est,
                 },
                 output_summary={
+                    "handoff_message": (
+                        f"Locked final_status='{final_status}', Priority={prio_label} ({prio_score}), "
+                        f"Target={pol['responsible_department_id']} ({pol['default_assignee']}). "
+                        "Instructing Action Agent to create work order & notify citizen."
+                    ),
                     "final_status": final_status,
                     "priority_label": prio_label,
                     "priority_score": prio_score,
-                    "reason": reason,
+                    "assigned_department_id": pol["responsible_department_id"],
+                    "assignee": pol["default_assignee"],
+                    "resolution_actor": resolution_actor,
                 },
             )
         )
@@ -327,6 +495,10 @@ def run_grievance_graph(
             ai_image_assessment=state.get("ai_image_assessment"),
             image_gps_lat=None if redact else state.get("image_gps_lat"),
             image_gps_lng=None if redact else state.get("image_gps_lng"),
+            image_phash=state.get("image_phash"),
+            image_authenticity_status=state.get("image_authenticity_status"),
+            image_fraud_risk=state.get("image_fraud_risk"),
+            image_authenticity_notes=state.get("image_authenticity_notes"),
         )
         db.add(grievance)
         db.flush()
@@ -459,6 +631,50 @@ def run_grievance_graph(
         )
 
         spans = list(state.get("spans", []))
+        spans.append(
+            TraceSpanRecord(
+                capability_index=5,
+                name="05_action_agent.work_order_and_notify",
+                as_type="tool",
+                agent_role="Work-Order & Privacy-Safe Notification Agent",
+                handoff_from="04. Prioritization & Routing Decision Agent",
+                handoff_to="06. Duplicate & SLA Intelligence Agent",
+                reasoning=(
+                    f"Persisted grievance {ref_no} in SQLite and created WorkOrder {wo_code} for {dept.department_name} "
+                    f"via webhook {dept.mock_webhook_id}. Sent citizen notification (real_email={has_real_email}, "
+                    f"email_dispatched={email_dispatched}, identity_redacted={redact}) and logged AI_SYSTEM audit events."
+                ),
+                attributes={
+                    "work_order_code": wo_code,
+                    "department_id": dept.department_id,
+                    "department_name": dept.department_name,
+                    "mock_webhook_id": dept.mock_webhook_id,
+                    "email_dispatched": bool(has_real_email and email_dispatched),
+                    "identity_redacted": redact,
+                },
+                input_summary={
+                    "handoff_message": (
+                        f"Persist {ref_no}, dispatch work order to {dept.department_name}, and send privacy-safe citizen notification."
+                    ),
+                    "reference_number": ref_no,
+                    "department_id": dept.department_id,
+                    "department_name": dept.department_name,
+                    "mock_webhook_id": dept.mock_webhook_id,
+                    "identity_redacted": redact,
+                },
+                output_summary={
+                    "handoff_message": (
+                        f"Work order {wo_code} delivered ({dept.mock_webhook_id}) and receipt logged. "
+                        f"Handing {ref_no} to Intelligence Agent for duplicate clustering and P75/P90 SLA scan."
+                    ),
+                    "work_order_code": wo_code,
+                    "webhook_status": "DELIVERED_MOCK",
+                    "email_dispatched": bool(has_real_email and email_dispatched),
+                    "notifications_logged": ["EMAIL_SIM", "WHATSAPP_SIM"],
+                    "identity_redacted": redact,
+                },
+            )
+        )
 
         dup_result = detect_and_group_duplicates(db, rag, grievance)
         sla_alerts = evaluate_grievance_sla_and_recurrence(db, grievance)
@@ -471,23 +687,49 @@ def run_grievance_graph(
             for a in sla_alerts
         ]
 
+        dup_reason = str(dup_result.get("reason") or "No semantic+geo duplicate cluster crossed threshold.")
+        sla_summary = (
+            "; ".join(f"{a['alert_type']}: {a['explanation']}" for a in sla_alerts_out)
+            if sla_alerts_out
+            else "No immediate P75/P90 pre-breach or chronic recurrence threshold crossed."
+        )
         spans.append(
             TraceSpanRecord(
-                name="action_tool.dispatch_work_order_and_notify",
-                as_type="tool",
+                capability_index=6,
+                name="06_intelligence_agent.duplicate_and_sla_monitor",
+                as_type="agent",
+                agent_role="Duplicate Clustering & SLA Intelligence Agent",
+                handoff_from="05. Work-Order & Notification Dispatch Agent",
+                handoff_to="Officer Workbench & Citizen Tracker",
+                reasoning=f"Duplicate check: {dup_reason} SLA/Recurrence check: {sla_summary}",
+                attributes={
+                    "duplicate_grouped": bool(dup_result.get("grouped")),
+                    "duplicate_band": dup_result.get("band") or "NONE",
+                    "incident_code": dup_result.get("incident_code") or "NONE",
+                    "sla_alerts_count": len(sla_alerts_out),
+                    "sla_alert_types": [a["alert_type"] for a in sla_alerts_out],
+                },
                 input_summary={
+                    "handoff_message": (
+                        f"Scan {ref_no} ({state['category_id']} in {state['broad_location_taluka']}) "
+                        "for duplicate incident clusters and P75/P90 SLA or chronic recurrence signals."
+                    ),
                     "reference_number": ref_no,
-                    "department_id": dept.department_id,
-                    "mock_webhook_id": dept.mock_webhook_id,
+                    "category_id": state["category_id"],
+                    "taluka": state["broad_location_taluka"],
+                    "sla_days": int(pol["sla_days"]),
                 },
                 output_summary={
-                    "work_order_code": wo_code,
-                    "webhook_status": "DELIVERED_MOCK",
-                    "notifications_logged": ["EMAIL_SIM", "WHATSAPP_SIM"],
-                    "identity_redacted": redact,
+                    "handoff_message": (
+                        f"Intelligence scan finished: duplicate_band={dup_result.get('band') or 'NONE'}, "
+                        f"incident_code={dup_result.get('incident_code') or 'NONE'}, sla_alerts={len(sla_alerts_out)}."
+                    ),
+                    "duplicate_grouped": bool(dup_result.get("grouped")),
                     "duplicate_band": dup_result.get("band"),
                     "incident_code": dup_result.get("incident_code"),
+                    "duplicate_reason": dup_reason,
                     "sla_alerts_count": len(sla_alerts_out),
+                    "sla_alerts": sla_alerts_out,
                 },
             )
         )
@@ -499,12 +741,35 @@ def run_grievance_graph(
             is_sensitive=bool(pol["is_sensitive"]),
             is_identity_hiding=bool(pol["is_identity_hiding"]),
             spans=spans,
+            root_input_summary={
+                "taluka": state["broad_location_taluka"],
+                "locality": "[REDACTED]" if redact else state["broad_location_locality"],
+                "complaint_summary": state.get("ai_summary") or state["normalized_description"],
+                "has_image": bool(state.get("attachment_filename")),
+                "image_authenticity_status": state.get("image_authenticity_status"),
+            },
+            trace_attributes={
+                "department_id": dept.department_id,
+                "department_name": dept.department_name,
+                "policy_rule_applied": pol["policy_rule_applied"],
+                "confidence": round(float(state["confidence"]), 4),
+                "priority_label": state["priority_label"],
+                "priority_score": state["priority_score"],
+                "sla_days": int(pol["sla_days"]),
+                "final_status": state["final_status"],
+                "image_authenticity_status": state.get("image_authenticity_status") or "NONE",
+                "duplicate_band": dup_result.get("band") or "NONE",
+                "sla_alerts_count": len(sla_alerts_out),
+            },
             final_output={
                 "reference_number": ref_no,
                 "status": state["final_status"],
+                "department": f"{dept.department_id} ({dept.department_name})",
+                "priority": f"{state['priority_label']} ({state['priority_score']})",
                 "policy_rule_applied": pol["policy_rule_applied"],
                 "work_order_code": wo_code,
                 "incident_code": dup_result.get("incident_code"),
+                "sla_alerts_count": len(sla_alerts_out),
             },
         )
 
@@ -523,6 +788,8 @@ def run_grievance_graph(
             "trace": trace_info,
             "spans": spans,
         }
+
+    from langgraph.graph import END, START, StateGraph
 
     graph_builder = StateGraph(GrievanceWorkflowState)
     graph_builder.add_node("intake_node", intake_node)
@@ -560,6 +827,9 @@ def run_grievance_graph(
         "ai_image_assessment": confirmed_payload.get("ai_image_assessment"),
         "image_gps_lat": confirmed_payload.get("image_gps_lat"),
         "image_gps_lng": confirmed_payload.get("image_gps_lng"),
+        "image_authenticity_status": confirmed_payload.get("image_authenticity_status"),
+        "image_fraud_risk": confirmed_payload.get("image_fraud_risk"),
+        "image_authenticity_notes": confirmed_payload.get("image_authenticity_notes"),
         "citizen_confirmed": True,
         "spans": [],
     }

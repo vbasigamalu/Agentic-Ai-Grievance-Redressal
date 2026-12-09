@@ -6,13 +6,14 @@ import os
 import tempfile
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Optional
-
-import av
-import numpy as np
-from openai import OpenAI
+from typing import TYPE_CHECKING, Any, Optional
 
 from app.config import settings
+
+OpenAI: Any = None  # Lazily imported unless patched by tests
+
+if TYPE_CHECKING:  # pragma: no cover
+    import numpy as np
 
 SUPPORTED_LANGUAGES = {"mr", "hi", "en"}
 
@@ -27,13 +28,16 @@ def _load_local_whisper(model_size: str):
         return WhisperModel(model_size, device="cpu", compute_type="int8")
 
 
-def _decode_audio_to_float32(file_path: str, sampling_rate: int = 16000) -> np.ndarray:
+def _decode_audio_to_float32(file_path: str, sampling_rate: int = 16000) -> "np.ndarray":
     """
     Decode audio file (webm/opus, wav, mp3, ogg, etc.) to mono float32 16kHz numpy array.
 
     Decodes directly with PyAV without passing deprecated `metadata_errors="ignore"`
     that causes `TypeError` on PyAV >= 17 / 19 with faster-whisper 1.2.x.
     """
+    import av
+    import numpy as np
+
     resampler = av.audio.resampler.AudioResampler(
         format="s16",
         layout="mono",
@@ -170,7 +174,13 @@ def transcribe_audio_bytes(
                     errors.append("groq_stt: GROQ_API_KEY not configured")
                     continue
                 try:
-                    client = OpenAI(
+                    openai_cls = OpenAI
+                    if openai_cls is None:
+                        from openai import OpenAI as _OpenAI
+
+                        openai_cls = _OpenAI
+
+                    client = openai_cls(
                         base_url=settings.groq_base_url,
                         api_key=settings.groq_api_key,
                         timeout=float(settings.llm_timeout_seconds),

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -31,6 +31,52 @@ class _LLMIntakeSchema(BaseModel):
     ai_summary: str
     missing_details: list[str] = Field(default_factory=list)
     follow_up_question: Optional[str] = None
+
+    @field_validator("language", mode="before")
+    @classmethod
+    def _normalize_language(cls, val: Any) -> str:
+        s = str(val or "en").strip().lower()
+        return {
+            "english": "en",
+            "eng": "en",
+            "en": "en",
+            "hindi": "hi",
+            "hin": "hi",
+            "hi": "hi",
+            "marathi": "mr",
+            "mar": "mr",
+            "mr": "mr",
+        }.get(s, "en")
+
+    @field_validator("urgency", mode="before")
+    @classmethod
+    def _normalize_urgency(cls, val: Any) -> str:
+        s = str(val or "MEDIUM").strip().upper()
+        if s in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
+            return s
+        return {"URGENT": "HIGH", "EMERGENCY": "CRITICAL", "NORMAL": "MEDIUM"}.get(s, "MEDIUM")
+
+    @field_validator("sentiment", mode="before")
+    @classmethod
+    def _normalize_sentiment(cls, val: Any) -> str:
+        s = str(val or "CONCERNED").strip().upper()
+        if s in {"CALM", "CONCERNED", "FRUSTRATED", "URGENT_DISTRESS"}:
+            return s
+        if "NEG" in s or "ANGRY" in s or "FRUSTRAT" in s:
+            return "FRUSTRATED"
+        if "DISTRESS" in s or "URGENT" in s or "PANIC" in s:
+            return "URGENT_DISTRESS"
+        if "CALM" in s or "NEUTRAL" in s or "POS" in s:
+            return "CALM"
+        return "CONCERNED"
+
+    @field_validator("affected_population_estimate", mode="before")
+    @classmethod
+    def _normalize_population(cls, val: Any) -> int:
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return max(1, int(val))
+        m = re.search(r"\d+", str(val or ""))
+        return max(1, int(m.group(0))) if m else 1
 
 
 def detect_language_heuristic(text: str, hint: Optional[str] = None) -> Literal["mr", "hi", "en"]:

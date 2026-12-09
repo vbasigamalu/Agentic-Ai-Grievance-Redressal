@@ -205,6 +205,10 @@ class Grievance(Base):
     ai_image_assessment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     image_gps_lat: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     image_gps_lng: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    image_phash: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
+    image_authenticity_status: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    image_fraud_risk: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    image_authenticity_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     langfuse_trace_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     langfuse_trace_url: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
 

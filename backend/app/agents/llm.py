@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 from typing import Any, Optional, Type, TypeVar
+from urllib.parse import urlparse
 
-from openai import OpenAI
 from pydantic import BaseModel
 
 from app.config import settings
+
+OpenAI: Any = None  # Lazily imported unless patched by tests
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -52,6 +55,26 @@ def _provider_config(provider: str) -> Optional[tuple[str, str, str]]:
     return None
 
 
+def _get_openai_cls() -> Any:
+    if OpenAI is not None:
+        return OpenAI
+    from openai import OpenAI as _OpenAI
+
+    return _OpenAI
+
+
+def _is_ollama_reachable(base_url: str, timeout: float = 0.35) -> bool:
+    """Fast TCP probe so offline Ollama never stalls failover for 45s."""
+    try:
+        parsed = urlparse(base_url)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
 class UnifiedLLMClient:
     """Calls primary provider (Ollama) and fails over cleanly to fallback (Groq)."""
 
@@ -82,12 +105,20 @@ class UnifiedLLMClient:
                 continue
 
             base_url, api_key, model_name = cfg
+            if (
+                provider.strip().lower() == "ollama"
+                and OpenAI is None
+                and not _is_ollama_reachable(base_url)
+            ):
+                errors.append("ollama: local server not running on configured port")
+                continue
+
             try:
-                client = OpenAI(
+                client = _get_openai_cls()(
                     base_url=base_url,
                     api_key=api_key,
                     timeout=float(settings.llm_timeout_seconds),
-                    max_retries=1,
+                    max_retries=1 if OpenAI is not None else 0,
                 )
                 kwargs: dict[str, Any] = {
                     "model": model_name,
@@ -138,16 +169,19 @@ class UnifiedLLMClient:
 
             base_url, api_key, model_name = cfg
             if provider.strip().lower() == "ollama":
+                if OpenAI is None and not _is_ollama_reachable(base_url):
+                    errors.append("ollama: local server not running on configured port")
+                    continue
                 model_name = settings.ollama_vision_model
             elif provider.strip().lower() == "groq":
                 model_name = settings.groq_vision_model
 
             try:
-                client = OpenAI(
+                client = _get_openai_cls()(
                     base_url=base_url,
                     api_key=api_key,
                     timeout=float(settings.llm_timeout_seconds),
-                    max_retries=1,
+                    max_retries=1 if OpenAI is not None else 0,
                 )
                 kwargs: dict[str, Any] = {
                     "model": model_name,

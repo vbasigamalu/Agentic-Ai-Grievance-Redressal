@@ -39,6 +39,20 @@ async def _sla_background_scanner(interval_seconds: int) -> None:
         await asyncio.sleep(interval_seconds)
 
 
+def _warmup_rag_in_background() -> None:
+    """Preload Langfuse, ChromaDB & multilingual embedding model after /health is already serving."""
+    try:
+        from app.api.routes import get_rag_service
+        from app.services.observability import tracer
+        from app.services.rag import _load_embedding_model
+
+        tracer._ensure_client()
+        svc = get_rag_service()
+        _load_embedding_model(svc.embedding_model_name)
+    except Exception as exc:
+        logger.debug("Background RAG warmup skipped: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
@@ -50,9 +64,11 @@ async def lifespan(_app: FastAPI):
         scanner_task = asyncio.create_task(
             _sla_background_scanner(settings.sla_scan_interval_seconds)
         )
+    warmup_task = asyncio.create_task(asyncio.to_thread(_warmup_rag_in_background))
     try:
         yield
     finally:
+        warmup_task.cancel()
         if scanner_task is not None:
             scanner_task.cancel()
             with suppress(asyncio.CancelledError):

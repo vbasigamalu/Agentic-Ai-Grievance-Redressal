@@ -188,6 +188,9 @@ export interface GrievanceOut {
   ai_image_assessment: string | null;
   image_gps_lat: number | null;
   image_gps_lng: number | null;
+  image_authenticity_status?: string | null;
+  image_fraud_risk?: string | null;
+  image_authenticity_notes?: string | null;
   langfuse_trace_id: string | null;
   langfuse_trace_url: string | null;
   created_at: string;
@@ -219,6 +222,9 @@ export interface IntakeDraftOut {
   ai_image_assessment?: string | null;
   image_gps_lat?: number | null;
   image_gps_lng?: number | null;
+  image_authenticity_status?: string | null;
+  image_fraud_risk?: string | null;
+  image_authenticity_notes?: string | null;
   exif_gps_found?: boolean;
   location_source?: string;
 }
@@ -243,6 +249,10 @@ export interface ImageAnalyzeOut {
   normalized_description: string;
   ai_summary: string;
   ai_image_assessment: string;
+  image_authenticity_status?: string;
+  image_fraud_risk?: string;
+  image_authenticity_notes?: string | null;
+  reused_from_reference?: string | null;
   missing_details: string[];
   follow_up_question: string | null;
   ready_for_confirmation: boolean;
@@ -482,6 +492,9 @@ export const agentProcess = (body: {
   ai_image_assessment?: string;
   image_gps_lat?: number;
   image_gps_lng?: number;
+  image_authenticity_status?: string;
+  image_fraud_risk?: string;
+  image_authenticity_notes?: string;
   citizen_confirmed?: boolean;
 }) => api<AgentProcessOut>("/agents/process", { method: "POST", body: JSON.stringify(body) });
 

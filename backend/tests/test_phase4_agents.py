@@ -160,14 +160,21 @@ def test_langgraph_end_to_end_routine_and_sensitive_flows(agent_client):
     assert r_body["policy_decision"]["decision"] == "AUTO_RESOLVE"
     assert len(r_body["retrieved_evidence"]["results"]) == 5
     assert r_body["retrieved_evidence"]["evidence_only"] is True
-    assert len(r_body["trace"]["spans"]) == 5
+    assert len(r_body["trace"]["spans"]) == 6
     assert [s["name"] for s in r_body["trace"]["spans"]] == [
-        "intake_agent.structure_and_confirm",
-        "rag_retrieval.case_memory",
-        "policy_agent.category_master_gate",
-        "decision_agent.route_and_prioritize",
-        "action_tool.dispatch_work_order_and_notify",
+        "01_intake_agent.multilingual_and_vision",
+        "02_rag_agent.historical_precedent_retrieval",
+        "03_policy_agent.deterministic_category_gate",
+        "04_decision_agent.prioritize_and_route",
+        "05_action_agent.work_order_and_notify",
+        "06_intelligence_agent.duplicate_and_sla_monitor",
     ]
+    assert len(r_body["trace"]["conversation"]) == 6
+    for turn in r_body["trace"]["conversation"]:
+        assert turn["reasoning"]
+        assert turn["from"] and turn["to"]
+        assert turn["message"]
+        assert isinstance(turn["attributes"], dict) and len(turn["attributes"]) >= 3
 
     # 2. Sensitive + Identity-Hiding flow (C017, even at 0.99 confidence!)
     sens_res = client.post(

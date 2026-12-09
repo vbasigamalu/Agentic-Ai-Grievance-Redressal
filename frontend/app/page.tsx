@@ -32,6 +32,43 @@ import {
 } from "@/components/ui";
 
 // ── Language labels ───────────────────────────────────────────────────
+interface BrowserSpeechRecognitionAlternative {
+  transcript: string;
+}
+
+interface BrowserSpeechRecognitionResult {
+  isFinal: boolean;
+  0: BrowserSpeechRecognitionAlternative;
+}
+
+interface BrowserSpeechRecognitionEvent {
+  resultIndex: number;
+  results: ArrayLike<BrowserSpeechRecognitionResult>;
+}
+
+interface BrowserSpeechRecognition {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: BrowserSpeechRecognitionEvent) => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort?: () => void;
+}
+
+type BrowserSpeechRecognitionConstructor = new () => BrowserSpeechRecognition;
+
+function getSpeechRecognitionCtor(): BrowserSpeechRecognitionConstructor | null {
+  if (typeof window === "undefined") return null;
+  const win = window as unknown as {
+    SpeechRecognition?: BrowserSpeechRecognitionConstructor;
+    webkitSpeechRecognition?: BrowserSpeechRecognitionConstructor;
+  };
+  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
+}
+
 const LANG_OPTIONS = [
   { code: "en", label: "English", speechLang: "en-IN" },
   { code: "hi", label: "हिन्दी", speechLang: "hi-IN" },
@@ -707,6 +744,9 @@ function CitizenPortalContent({
   const mediaRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const speechRecRef = useRef<BrowserSpeechRecognition | null>(null);
+  const speechTranscriptRef = useRef<string>("");
+  const speechOnlyModeRef = useRef<boolean>(false);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -721,6 +761,30 @@ function CitizenPortalContent({
     }
     setSpeaking(false);
   }, []);
+
+  const speakWithWebSpeechFallback = useCallback(
+    (cleanSummary: string, langCode: string) => {
+      if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+        setSpeaking(false);
+        return;
+      }
+      const utter = new SpeechSynthesisUtterance(cleanSummary);
+      const hasDevanagari = /[\u0900-\u097F]/.test(cleanSummary);
+      const speechLang =
+        (langCode === "mr" || langCode === "hi") && !hasDevanagari
+          ? "en-IN"
+          : langCode === "mr"
+          ? "mr-IN"
+          : langCode === "hi"
+          ? "hi-IN"
+          : "en-IN";
+      utter.lang = speechLang;
+      utter.onend = () => setSpeaking(false);
+      utter.onerror = () => setSpeaking(false);
+      window.speechSynthesis.speak(utter);
+    },
+    []
+  );
 
   const playAiSummary = useCallback(
     async (rawSummary: string, langCode: string) => {
@@ -743,25 +807,14 @@ function CitizenPortalContent({
         audio.onerror = () => {
           URL.revokeObjectURL(url);
           audioPlayerRef.current = null;
-          setSpeaking(false);
+          speakWithWebSpeechFallback(cleanSummary, langCode);
         };
         await audio.play();
       } catch {
-        // Automatic browser speechSynthesis fallback when offline or autoplay-restricted
-        if (typeof window !== "undefined" && "speechSynthesis" in window) {
-          const utter = new SpeechSynthesisUtterance(cleanSummary);
-          const speechLang =
-            langCode === "mr" ? "mr-IN" : langCode === "hi" ? "hi-IN" : "en-IN";
-          utter.lang = speechLang;
-          utter.onend = () => setSpeaking(false);
-          utter.onerror = () => setSpeaking(false);
-          window.speechSynthesis.speak(utter);
-        } else {
-          setSpeaking(false);
-        }
+        speakWithWebSpeechFallback(cleanSummary, langCode);
       }
     },
-    [stopSpeaking]
+    [speakWithWebSpeechFallback, stopSpeaking]
   );
 
   const chatEndRef = useRef<HTMLDivElement>(null);
@@ -808,6 +861,9 @@ function CitizenPortalContent({
             ai_image_assessment: imageDraftContext.ai_image_assessment,
             image_gps_lat: imageDraftContext.image_gps_lat,
             image_gps_lng: imageDraftContext.image_gps_lng,
+            image_authenticity_status: imageDraftContext.image_authenticity_status,
+            image_fraud_risk: imageDraftContext.image_fraud_risk,
+            image_authenticity_notes: imageDraftContext.image_authenticity_notes,
             exif_gps_found: imageDraftContext.exif_gps_found,
             location_source: imageDraftContext.location_source,
           }
@@ -853,6 +909,10 @@ function CitizenPortalContent({
       const exifBadge = res.exif_gps_found && res.latitude != null && res.longitude != null
         ? `📍 EXIF GPS: ${res.latitude.toFixed(5)}, ${res.longitude.toFixed(5)}${res.broad_location_taluka ? ` (${res.broad_location_taluka})` : ""}`
         : "No EXIF GPS metadata found in image";
+      const authWarn =
+        res.image_fraud_risk === "HIGH" || res.image_fraud_risk === "MEDIUM"
+          ? ` · ⚠️ Authenticity Check (${res.image_authenticity_status ?? "SUSPICIOUS"}): held for officer verification`
+          : "";
 
       const syntheticDraft: IntakeDraftOut = {
         language: res.language,
@@ -881,6 +941,9 @@ function CitizenPortalContent({
         ai_image_assessment: res.ai_image_assessment,
         image_gps_lat: res.latitude,
         image_gps_lng: res.longitude,
+        image_authenticity_status: res.image_authenticity_status,
+        image_fraud_risk: res.image_fraud_risk,
+        image_authenticity_notes: res.image_authenticity_notes,
         exif_gps_found: res.exif_gps_found,
         location_source: res.location_source,
       };
@@ -888,7 +951,7 @@ function CitizenPortalContent({
       setImageDraftContext(syntheticDraft);
       setPriorTurnDraft(syntheticDraft);
       addMessage("ai", res.follow_up_question ?? res.ai_image_assessment, {
-        exifBadge,
+        exifBadge: `${exifBadge}${authWarn}`,
       });
       if (res.ready_for_confirmation) {
         setDraft(syntheticDraft);
@@ -926,6 +989,9 @@ function CitizenPortalContent({
         ai_image_assessment: draft.ai_image_assessment ?? undefined,
         image_gps_lat: draft.image_gps_lat ?? undefined,
         image_gps_lng: draft.image_gps_lng ?? undefined,
+        image_authenticity_status: draft.image_authenticity_status ?? undefined,
+        image_fraud_risk: draft.image_fraud_risk ?? undefined,
+        image_authenticity_notes: draft.image_authenticity_notes ?? undefined,
         citizen_confirmed: true,
       });
       setTicketResult(result);
@@ -945,8 +1011,110 @@ function CitizenPortalContent({
     }
   };
 
+  const applyTranscriptText = (text: string, detectedLang?: string) => {
+    const clean = text.trim();
+    if (!clean) return false;
+    setInput((prev) => (prev ? `${prev} ${clean}` : clean));
+    if ((detectedLang === "mr" || detectedLang === "hi") && lang === "en") {
+      setLang(detectedLang);
+    }
+    return true;
+  };
+
+  const stopSpeechRecognition = () => {
+    const rec = speechRecRef.current;
+    if (!rec) return;
+    try {
+      rec.stop();
+    } catch {
+      // Ignore if already stopped
+    }
+  };
+
+  const startWebSpeechShadow = (standalone: boolean) => {
+    const SpeechRecCtor = getSpeechRecognitionCtor();
+    if (!SpeechRecCtor) return false;
+
+    try {
+      speechRecRef.current?.abort?.();
+    } catch {
+      // Ignore abort errors
+    }
+    speechTranscriptRef.current = "";
+    speechOnlyModeRef.current = standalone;
+
+    try {
+      const rec = new SpeechRecCtor();
+      const speechLang =
+        LANG_OPTIONS.find((l) => l.code === lang)?.speechLang ?? "en-IN";
+      rec.lang = speechLang;
+      rec.continuous = true;
+      rec.interimResults = true;
+
+      let committed = "";
+      rec.onresult = (event) => {
+        let interim = "";
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const res = event.results[i];
+          const chunk = res[0]?.transcript ?? "";
+          if (res.isFinal) {
+            committed = `${committed} ${chunk}`.trim();
+          } else {
+            interim = `${interim} ${chunk}`.trim();
+          }
+        }
+        speechTranscriptRef.current = `${committed} ${interim}`.trim();
+      };
+
+      rec.onerror = (ev) => {
+        if (standalone && ev?.error && ev.error !== "aborted" && ev.error !== "no-speech") {
+          setError(`Browser Speech Recognition fallback failed (${ev.error}).`);
+        }
+      };
+
+      rec.onend = () => {
+        if (speechOnlyModeRef.current) {
+          speechOnlyModeRef.current = false;
+          setRecording(false);
+          if (timerRef.current) {
+            clearInterval(timerRef.current);
+            timerRef.current = null;
+          }
+          const applied = applyTranscriptText(speechTranscriptRef.current);
+          if (!applied) {
+            setError("No speech detected. Please speak clearly near the microphone.");
+          }
+        }
+      };
+
+      rec.start();
+      speechRecRef.current = rec;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const startRecording = async () => {
     setError(null);
+
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      if (startWebSpeechShadow(true)) {
+        setRecordingSeconds(0);
+        timerRef.current = setInterval(() => {
+          setRecordingSeconds((s) => s + 1);
+        }, 1000);
+        setRecording(true);
+        return;
+      }
+      setError("Voice recording is not supported in this browser.");
+      return;
+    }
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const preferredTypes = [
@@ -963,6 +1131,9 @@ function CitizenPortalContent({
         ? new MediaRecorder(stream, { mimeType })
         : new MediaRecorder(stream);
 
+      // Run Chrome/Edge Web Speech API quietly in parallel as automatic STT fallback
+      startWebSpeechShadow(false);
+
       chunksRef.current = [];
       rec.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) {
@@ -975,37 +1146,40 @@ function CitizenPortalContent({
           timerRef.current = null;
         }
         stream.getTracks().forEach((t) => t.stop());
+        stopSpeechRecognition();
 
+        const fallbackText = speechTranscriptRef.current.trim();
         const blobType = rec.mimeType || mimeType || "audio/webm";
         const blob = new Blob(chunksRef.current, { type: blobType });
         if (blob.size < 100) {
-          setError("Recording was too short or empty. Please speak for 1-2 seconds before clicking Stop.");
+          if (!applyTranscriptText(fallbackText)) {
+            setError(
+              "Recording was too short or empty. Please speak for 1-2 seconds before clicking Stop."
+            );
+          }
           return;
         }
 
         setTranscribing(true);
         try {
           const result = await transcribeAudio(blob, lang);
-          if (result.text) {
-            setInput((prev) => (prev ? `${prev} ${result.text}` : result.text));
-            if (
-              (result.language === "mr" || result.language === "hi") &&
-              lang === "en"
-            ) {
-              setLang(result.language);
+          if (!applyTranscriptText(result.text, result.language)) {
+            if (!applyTranscriptText(fallbackText)) {
+              setError(
+                "No speech detected in recording. Speak clearly near the mic, or set GROQ_API_KEY + WHISPER_MODE=groq for faster/more accurate Marathi & Hindi STT."
+              );
             }
-          } else {
-            setError(
-              "No speech detected in recording. Speak clearly near the mic, or set GROQ_API_KEY + WHISPER_MODE=groq for faster/more accurate Marathi & Hindi STT."
-            );
           }
         } catch (err) {
-          setError(
-            err instanceof Error
-              ? err.message
-              : "Voice transcription failed. Please type instead."
-          );
+          if (!applyTranscriptText(fallbackText)) {
+            setError(
+              err instanceof Error
+                ? err.message
+                : "Voice transcription failed. Please type instead."
+            );
+          }
         } finally {
+          speechTranscriptRef.current = "";
           setTranscribing(false);
         }
       };
@@ -1018,6 +1192,14 @@ function CitizenPortalContent({
       mediaRef.current = rec;
       setRecording(true);
     } catch {
+      if (startWebSpeechShadow(true)) {
+        setRecordingSeconds(0);
+        timerRef.current = setInterval(() => {
+          setRecordingSeconds((s) => s + 1);
+        }, 1000);
+        setRecording(true);
+        return;
+      }
       setError("Microphone access denied.");
     }
   };
@@ -1027,7 +1209,10 @@ function CitizenPortalContent({
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
-    mediaRef.current?.stop();
+    stopSpeechRecognition();
+    if (!speechOnlyModeRef.current) {
+      mediaRef.current?.stop();
+    }
     setRecording(false);
   };
 
@@ -1126,8 +1311,8 @@ function CitizenPortalContent({
               {tab === "chat"
                 ? labels.chat_tab
                 : tab === "mine"
-                ? "My Complaints"
-                : labels.tracker_tab}
+                  ? "My Complaints"
+                  : labels.tracker_tab}
             </button>
           ))}
         </div>
